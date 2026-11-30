@@ -112,7 +112,7 @@ type ColKind = "sa" | "in" | "out" | "bal" | null;
 
 function classifySubHeader(v: string): ColKind {
   if (!v) return null;
-  if (v === "S-A" || v === "SA" || v === "S.A" || v === "STOK AWAL" || v === "SALDO AWAL") return "sa";
+  if (v === "S-A" || v === "SA" || v === "S.A" || v === "STOK AWAL" || v === "STOCK AWAL" || v === "SALDO AWAL") return "sa";
   if (v === "IN" || v.startsWith("IN ") || v === "MASUK") return "in";
   if (v === "OUT" || v.startsWith("OUT ") || v === "KELUAR") return "out";
   if (v === "BLC" || v.startsWith("BAL") || v === "SALDO" || v === "STOK") return "bal";
@@ -230,7 +230,9 @@ export function parseOpnameRows(rows: unknown[][]): ParseResult {
   if (cur) blocks.push(cur);
 
   const completeBlocks = blocks.filter((b) => b.inCol >= 0 && b.outCol >= 0 && b.balCol >= 0);
-  const isBarFormat = completeBlocks.some((b) => b.saCol >= 0);
+  const isBarFormat =
+    subRow.some((h) => str(h) === "S-A" || str(h) === "BLC" || str(h).includes("SATUAN")) ||
+    (completeBlocks.length > 1 && completeBlocks.every((b) => b.saCol >= 0));
 
   // Pasangkan tiap blok dengan tanggal di baris dateRow (hanya dalam rentang blok tersebut agar blok kosong tidak menimpa blok sebelumnya)
   const validGroups: DateGroup[] = [];
@@ -295,6 +297,8 @@ export function parseOpnameRows(rows: unknown[][]): ParseResult {
 
   const firstGroup = validGroups[0];
   const isRepeatedSubHeader = (row: unknown[]): boolean => {
+    const itemStr = str(row[itemCol]);
+    if (itemStr === "ITEM (PORSI)" || itemStr === "ITEM" || itemStr === "NAMA BARANG") return true;
     const inVal = classifySubHeader(str(row[firstGroup.inCol]));
     const outVal = classifySubHeader(str(row[firstGroup.outCol]));
     const balVal = classifySubHeader(str(row[firstGroup.balCol]));

@@ -18,6 +18,7 @@ import {
   CircleAlert,
   ChevronDown,
   AlertTriangle,
+  Activity,
 } from "lucide-react"
 import * as XLSX from "xlsx-js-style"
 import {
@@ -46,6 +47,8 @@ interface RowResult {
   calc: VarianceCalc
   events: Map<string, Ev[]>
   status: "ok" | "lebih" | "kurang" | "unknown"
+  hasMovement: boolean
+  movementSummary: string
 }
 
 const fmtDate = (iso: string) => {
@@ -64,6 +67,7 @@ export function VariancePage() {
   const [checkDate, setCheckDate] = useState("")
   const [statusFilter, setStatusFilter] = useState<"all" | "diff" | "kurang" | "lebih" | "ok" | "unknown">("all")
   const [jenisFilter, setJenisFilter] = useState<"all" | "BAHAN_PRODUKSI" | "BAHAN_BAKU">("all")
+  const [movementFilter, setMovementFilter] = useState<"all" | "moved" | "idle">("all")
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
 
@@ -106,6 +110,7 @@ export function VariancePage() {
     setCheckDate(res.groups[res.groups.length - 1].date)
     setStatusFilter("all")
     setJenisFilter("all")
+    setMovementFilter("all")
     setExpanded(new Set())
   }
 
@@ -154,11 +159,16 @@ export function VariancePage() {
           ? findBahanMatch(fr.nama, barBahan) ?? findBahanMatch(fr.nama, bahanList)
           : findBahanMatch(fr.nama, bahanList)
       if (!bahan) {
+        const hasManualMove = fr.cells.some(
+          (c) => (!checkDate || c.date <= checkDate) && (c.mIn > 0 || c.mOut > 0)
+        )
         return {
           fileRow: fr,
           calc: { tl: [], manualBal: 0, sistemBal: 0, variance: 0, firstDiv: null, flowEdited: false },
           events: new Map(),
           status: "unknown" as const,
+          hasMovement: hasManualMove,
+          movementSummary: hasManualMove ? "Ada IN/OUT manual" : "Tanpa transaksi IN/OUT",
         }
       }
       const sys = sysItems.get(bahan.id)
@@ -166,24 +176,52 @@ export function VariancePage() {
       const EPS = 0.0001
       const cleanVar = Math.abs(calc.variance) <= EPS ? 0 : calc.variance
       const status = cleanVar === 0 ? ("ok" as const) : cleanVar > 0 ? ("lebih" as const) : ("kurang" as const)
-      return { fileRow: fr, bahan, calc: { ...calc, variance: cleanVar }, events: eventsMap.get(bahan.id) ?? new Map(), status }
+      let sumSIn = 0
+      let sumSOut = 0
+      let sumMIn = 0
+      let sumMOut = 0
+      for (const t of calc.tl) {
+        sumSIn += t.sIn
+        sumSOut += t.sOut
+        sumMIn += t.mIn
+        sumMOut += t.mOut
+      }
+      const hasMovement = sumSIn > EPS || sumSOut > EPS || sumMIn > EPS || sumMOut > EPS
+      const movementSummary = hasMovement
+        ? `Sistem (+${fmt(sumSIn)} / -${fmt(sumSOut)}) · Manual (+${fmt(sumMIn)} / -${fmt(sumMOut)})`
+        : "Tidak ada transaksi IN maupun OUT pada rentang tanggal ini"
+      return {
+        fileRow: fr,
+        bahan,
+        calc: { ...calc, variance: cleanVar },
+        events: eventsMap.get(bahan.id) ?? new Map(),
+        status,
+        hasMovement,
+        movementSummary,
+      }
     })
   }, [fileRows, bahanList, details, dates, sysItems, checkDate, eventsMap, detectedFormat])
 
   const counts = useMemo(() => {
-    const c = { ok: 0, lebih: 0, kurang: 0, unknown: 0 }
-    rows.forEach((r) => c[r.status]++)
+    const c = { ok: 0, lebih: 0, kurang: 0, unknown: 0, moved: 0, idle: 0 }
+    rows.forEach((r) => {
+      c[r.status]++
+      if (r.hasMovement) c.moved++
+      else c.idle++
+    })
     return c
   }, [rows])
 
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
       if (jenisFilter !== "all" && r.bahan?.jenis !== jenisFilter) return false
+      if (movementFilter === "moved" && !r.hasMovement) return false
+      if (movementFilter === "idle" && r.hasMovement) return false
       if (statusFilter === "all") return true
       if (statusFilter === "diff") return r.status === "kurang" || r.status === "lebih"
       return r.status === statusFilter
     })
-  }, [rows, statusFilter, jenisFilter])
+  }, [rows, statusFilter, jenisFilter, movementFilter])
 
   const toggle = (idx: number) => {
     setExpanded((prev) => {
@@ -315,7 +353,7 @@ export function VariancePage() {
 
     // Sheet 3: ringkasan per item
     const aoa3: (string | number)[][] = [
-      ["NO", "ITEM", "SATUAN", "TGL CEK", "SALDO MANUAL", "SALDO SISTEM", "VARIANCE", "TGL AWAL SELISIH", "STATUS"],
+      ["NO", "ITEM", "SATUAN", "TGL CEK", "PERGERAKAN", "SALDO MANUAL", "SALDO SISTEM", "VARIANCE", "TGL AWAL SELISIH", "STATUS"],
     ]
     rows.forEach((r, i) => {
       aoa3.push([
@@ -323,6 +361,7 @@ export function VariancePage() {
         r.bahan?.nama ?? r.fileRow.nama,
         r.bahan?.satuan ?? "",
         checkDate ? fmtDate(checkDate) : "",
+        r.hasMovement ? "ADA IN/OUT" : "TANPA IN/OUT",
         r.calc.manualBal,
         r.calc.sistemBal,
         r.calc.variance,
@@ -332,12 +371,18 @@ export function VariancePage() {
     })
     const ws3 = XLSX.utils.aoa_to_sheet(aoa3)
     ws3["!cols"] = [
-      { wch: 5 }, { wch: 30 }, { wch: 8 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 16 }, { wch: 16 },
+      { wch: 5 }, { wch: 30 }, { wch: 8 }, { wch: 12 }, { wch: 15 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 16 }, { wch: 16 },
     ]
+    const MOVE_STY = {
+      moved: { fill: { fgColor: { rgb: "FFE0E7FF" } }, font: { color: { rgb: "FF3730A3" }, bold: true } },
+      idle: { fill: { fgColor: { rgb: "FFF1F5F9" } }, font: { color: { rgb: "FF64748B" } } },
+    }
     rows.forEach((r, i) => {
       const rowIdx = i + 1
-      vStyle(ws3, rowIdx, 6, r.calc.variance)
-      const statusCell = ws3[enc(rowIdx, 8)]
+      const moveCell = ws3[enc(rowIdx, 4)]
+      if (moveCell) moveCell.s = r.hasMovement ? MOVE_STY.moved : MOVE_STY.idle
+      vStyle(ws3, rowIdx, 7, r.calc.variance)
+      const statusCell = ws3[enc(rowIdx, 9)]
       if (statusCell) {
         if (r.status === "ok") statusCell.s = STY.ok
         else if (r.status === "lebih") statusCell.s = STY.pos
@@ -457,6 +502,25 @@ export function VariancePage() {
                   </SelectContent>
                 </Select>
               </div>
+              <div className="space-y-1.5 w-52">
+                <Label className="text-xs">Pergerakan IN / OUT</Label>
+                <Select
+                  value={movementFilter}
+                  onValueChange={(v) => {
+                    setMovementFilter(v as any)
+                    setExpanded(new Set())
+                  }}
+                >
+                  <SelectTrigger className="h-10">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Semua ({rows.length})</SelectItem>
+                    <SelectItem value="moved">Ada Pergerakan ({counts.moved})</SelectItem>
+                    <SelectItem value="idle">Tanpa IN/OUT ({counts.idle})</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="text-xs text-muted-foreground pb-2">
                 Rentang cek:{" "}
                 {dateGroups.length > 0
@@ -529,11 +593,38 @@ export function VariancePage() {
             </Card>
           ) : (
             filteredRows.map((r, idx) => (
-              <Card key={idx}>
+              <Card
+                key={idx}
+                className={cn(
+                  r.hasMovement
+                    ? "border-l-4 border-l-indigo-500"
+                    : "opacity-80 bg-slate-50/50"
+                )}
+              >
                 <CardContent className="p-3.5 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-semibold text-sm leading-snug">{r.bahan?.nama ?? r.fileRow.nama}</p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="font-semibold text-sm leading-snug">{r.bahan?.nama ?? r.fileRow.nama}</p>
+                        {r.hasMovement ? (
+                          <Badge
+                            variant="outline"
+                            title={r.movementSummary}
+                            className="text-[10px] h-4 px-1.5 bg-indigo-50 text-indigo-800 border-indigo-200 gap-0.5"
+                          >
+                            <Activity className="h-2.5 w-2.5" aria-hidden="true" />
+                            Ada IN/OUT
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            title={r.movementSummary}
+                            className="text-[10px] h-4 px-1.5 bg-slate-100 text-slate-500 border-slate-200"
+                          >
+                            Tanpa IN/OUT
+                          </Badge>
+                        )}
+                      </div>
                       <p className="text-[11px] text-muted-foreground">
                         {r.bahan ? `${r.bahan.division === "kitchen" ? "Kitchen" : "Bar"} · ${r.bahan.satuan}` : "Tidak cocok dengan master"}
                       </p>
@@ -605,7 +696,15 @@ export function VariancePage() {
                     const open = expanded.has(idx) && !!r.bahan
                     return (
                       <Fragment key={idx}>
-                        <tr className={"border-b hover:bg-muted/30 " + (open ? "bg-muted/30" : "")}>
+                        <tr
+                          className={cn(
+                            "border-b hover:bg-muted/30",
+                            open && "bg-muted/30",
+                            r.hasMovement
+                              ? "border-l-4 border-l-indigo-500"
+                              : "bg-slate-50/40 text-muted-foreground"
+                          )}
+                        >
                           <td className="p-1 text-center">
                             {r.bahan && (
                               <button
@@ -619,12 +718,34 @@ export function VariancePage() {
                           </td>
                           <td className="p-3 text-center text-muted-foreground">{idx + 1}</td>
                           <td className="p-3 font-medium">
-                            <span className="mr-2">{r.bahan?.nama ?? r.fileRow.nama}</span>
-                            {r.bahan && (
-                              <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-                                {r.bahan.division === "kitchen" ? "Kitchen" : "Bar"}
-                              </Badge>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={r.hasMovement ? "text-foreground font-semibold" : "text-muted-foreground"}>
+                                {r.bahan?.nama ?? r.fileRow.nama}
+                              </span>
+                              {r.bahan && (
+                                <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                                  {r.bahan.division === "kitchen" ? "Kitchen" : "Bar"}
+                                </Badge>
+                              )}
+                              {r.hasMovement ? (
+                                <Badge
+                                  variant="outline"
+                                  title={r.movementSummary}
+                                  className="text-[10px] h-5 px-1.5 bg-indigo-50 text-indigo-800 border-indigo-200 gap-1"
+                                >
+                                  <Activity className="h-3 w-3" aria-hidden="true" />
+                                  Ada IN/OUT
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  title={r.movementSummary}
+                                  className="text-[10px] h-5 px-1.5 bg-slate-100 text-slate-500 border-slate-200"
+                                >
+                                  Tanpa IN/OUT
+                                </Badge>
+                              )}
+                            </div>
                           </td>
                           <td className="p-3 text-center text-muted-foreground">{r.bahan?.satuan ?? "-"}</td>
                           <td className="p-3 text-center tabular-nums">{fmt(r.calc.manualBal)}</td>
