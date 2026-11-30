@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { SearchableSelect } from "@/components/ui/searchable-select"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { ConfirmDialog } from "@/components/common/ConfirmDialog"
 import { toast } from "@/stores/toastStore"
 import {
@@ -95,12 +96,22 @@ function poCodeToDivision(poTo: PoCategoryCode): "bar" | "kitchen" | "staff_meal
   return "operasional"
 }
 
+function suggestStockUnit(satuanOrder: string): string {
+  const up = satuanOrder.trim().toUpperCase()
+  if (["KG", "KILO", "GR", "GRAM", "G", "ONS"].includes(up)) return "GR"
+  if (["L", "LTR", "LITER", "ML", "MILILITER", "BOTOL", "BTL", "GALON"].includes(up)) return "ML"
+  if (up === "EKOR") return "EKOR"
+  if (up === "PACK" || up === "PAK") return "PACK"
+  return "PCS"
+}
+
 interface BarangMasukExcelGridProps {
   onSavedToRekap?: () => void
 }
 
 export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridProps) {
   const { profile } = useAuthStore()
+  const isAdmin = profile?.role === "admin"
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
   const errorBannerRef = useRef<HTMLDivElement>(null)
@@ -114,6 +125,15 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
   const [successMsg, setSuccessMsg] = useState<string | null>(null)
   const [fallbackNotice, setFallbackNotice] = useState(false)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
+
+  // Quick-create Bahan Baku baru langsung dari baris Barang Masuk (Admin)
+  const [newBahanRowKey, setNewBahanRowKey] = useState<string | null>(null)
+  const [newBahanNama, setNewBahanNama] = useState("")
+  const [newBahanSatuan, setNewBahanSatuan] = useState("PCS")
+  const [newBahanDiv, setNewBahanDiv] = useState<"bar" | "kitchen">("bar")
+  const [newBahanJenis, setNewBahanJenis] = useState<"BAHAN_BAKU" | "BAHAN_PRODUKSI">("BAHAN_BAKU")
+  const [newBahanMinStok, setNewBahanMinStok] = useState("")
+  const [newBahanErr, setNewBahanErr] = useState<string | null>(null)
 
   const { data: bahanList } = useQuery({
     queryKey: ["bahan-baku-aktif"],
@@ -193,6 +213,109 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
   const updateRow = (rowKey: string, patch: Partial<SheetRow>) => {
     setRows((prev) => prev.map((r) => (r.rowKey === rowKey ? { ...r, ...patch } : r)))
   }
+
+  const openQuickCreateBahan = (row: SheetRow) => {
+    setNewBahanRowKey(row.rowKey)
+    setNewBahanNama(row.namaBarang.trim().toUpperCase())
+    setNewBahanSatuan(suggestStockUnit(row.satuanOrder))
+    setNewBahanDiv(row.poTo === "KITCHEN" ? "kitchen" : "bar")
+    setNewBahanJenis("BAHAN_BAKU")
+    setNewBahanMinStok("")
+    setNewBahanErr(null)
+  }
+
+  const createBahanMutation = useMutation({
+    mutationFn: async () => {
+      const nama = newBahanNama.trim()
+      const satuan = newBahanSatuan.trim().toUpperCase()
+      if (!nama) throw new Error("Nama bahan wajib diisi.")
+      if (!satuan) throw new Error("Satuan stok wajib diisi (mis. GR, ML, PCS).")
+
+      const minStok = newBahanMinStok.trim() === "" ? null : Number(newBahanMinStok)
+      if (minStok !== null && (!Number.isFinite(minStok) || minStok < 0)) {
+        throw new Error("Minimum stok harus 0 atau lebih.")
+      }
+
+      // Cek apakah nama bahan sudah ada (case-insensitive)
+      const { data: existing, error: cekErr } = await supabase
+        .from("bahan_baku")
+        .select("*")
+        .ilike("nama", nama)
+        .maybeSingle()
+      if (cekErr) throw cekErr
+      if (existing) {
+        const ex = existing as BahanBaku
+        if (!ex.is_active) {
+          throw new Error(
+            `Bahan "${ex.nama}" sudah ada di Master dengan status Nonaktif. Aktifkan kembali di Master Bahan Baku atau gunakan nama berbeda.`
+          )
+        }
+        return { created: ex, alreadyExisted: true }
+      }
+
+      const { data: inserted, error: insErr } = await supabase
+        .from("bahan_baku")
+        .insert({
+          nama,
+          satuan,
+          stok_awal: 0,
+          minimum_stok: minStok,
+          is_active: true,
+          division: newBahanDiv,
+          jenis: newBahanJenis,
+          created_by: profile?.id ?? null,
+        } as any)
+        .select("*")
+        .single()
+      if (insErr) throw insErr
+      return { created: inserted as BahanBaku, alreadyExisted: false }
+    },
+    onSuccess: ({ created, alreadyExisted }) => {
+      queryClient.setQueryData<BahanBaku[]>(["bahan-baku-aktif"], (old) => {
+        const list = old ?? []
+        if (list.some((b) => b.id === created.id)) return list
+        return [...list, created].sort((a, b) => a.nama.localeCompare(b.nama))
+      })
+      queryClient.invalidateQueries({ queryKey: ["bahan-baku-aktif"] })
+      queryClient.invalidateQueries({ queryKey: ["saldo-bahan-baku"] })
+      queryClient.invalidateQueries({ queryKey: ["bahan-baku-options"] })
+      queryClient.invalidateQueries({ queryKey: ["bahan-baku-aktif-full"] })
+      queryClient.invalidateQueries({ queryKey: ["bahan-baku-all-for-price"] })
+      queryClient.invalidateQueries({ queryKey: ["produksi-master"] })
+      queryClient.invalidateQueries({ queryKey: ["bom-admin"] })
+
+      // Otomatis pasang bahan baru ke baris yang sedang diedit
+      if (newBahanRowKey) {
+        setRows((prev) =>
+          prev.map((r) => {
+            if (r.rowKey !== newBahanRowKey) return r
+            const qtyNum = Number(r.qtyOrder) || 0
+            const conv = convertPoQty(qtyNum, r.satuanOrder || created.satuan, r.namaBarang || created.nama, created.satuan)
+            return {
+              ...r,
+              namaBarang: r.namaBarang.trim() ? r.namaBarang : created.nama,
+              poTo: created.division === "kitchen" ? "KITCHEN" : "BAR",
+              bahanBakuId: created.id,
+              qtyMasuk: qtyNum > 0 ? String(conv.qtyConverted) : r.qtyMasuk,
+              note: qtyNum > 0 ? conv.note : "",
+              needsReview: qtyNum > 0 ? conv.needsReview : false,
+            }
+          })
+        )
+      }
+
+      toast.success(
+        alreadyExisted
+          ? `Bahan "${created.nama}" sudah ada di Master dan langsung dipilih pada baris ini.`
+          : `Bahan baru "${created.nama}" (${created.satuan}) ditambahkan ke Master & langsung dipilih.`
+      )
+      setNewBahanRowKey(null)
+      setNewBahanErr(null)
+    },
+    onError: (err) => {
+      setNewBahanErr(getErrorMessage(err))
+    },
+  })
 
   const handleUploadPo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -953,9 +1076,20 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
 
                   {isInv ? (
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
-                      <Label className="text-[11px] font-semibold text-teal-900">
-                        Masuk ke Stok ({row.poTo === "BAR" ? "Bar" : "Kitchen"})
-                      </Label>
+                      <div className="flex items-center justify-between gap-2">
+                        <Label className="text-[11px] font-semibold text-teal-900">
+                          Masuk ke Stok ({row.poTo === "BAR" ? "Bar" : "Kitchen"})
+                        </Label>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => openQuickCreateBahan(row)}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:text-teal-900 hover:underline cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" aria-hidden="true" /> Bahan Baru
+                          </button>
+                        )}
+                      </div>
                       <SearchableSelect
                         value={row.bahanBakuId}
                         onChange={(val) => handleBahanSelect(row, val)}
@@ -1252,6 +1386,19 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
                                   className="h-8 text-xs bg-white"
                                 />
                               </div>
+                              {isAdmin && !row.bahanBakuId && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  title="Daftarkan bahan baku baru ke Master tanpa keluar halaman"
+                                  className="h-8 px-2 text-[11px] font-semibold text-teal-800 border-teal-300 bg-teal-50/70 hover:bg-teal-100 shrink-0 cursor-pointer"
+                                  onClick={() => openQuickCreateBahan(row)}
+                                >
+                                  <Plus className="h-3 w-3 mr-0.5" aria-hidden="true" />
+                                  Baru
+                                </Button>
+                              )}
                               <div className="flex items-center gap-1 shrink-0">
                                 <input
                                   type="number"
@@ -1396,6 +1543,129 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
           setResetConfirmOpen(false)
         }}
       />
+
+      {/* Modal Tambah Bahan Baku Baru langsung dari Lembar Input */}
+      <Dialog open={newBahanRowKey !== null} onOpenChange={(o) => !o && setNewBahanRowKey(null)}>
+        <DialogContent className="max-w-md w-[calc(100vw-1.5rem)]">
+          <DialogHeader>
+            <DialogTitle>Tambah Bahan Baku Baru</DialogTitle>
+            <DialogDescription className="text-xs">
+              Daftarkan bahan baru ke Master lalu otomatis pasangkan ke baris ini (Stok Awal diset 0 agar tidak dobel dengan barang masuk hari ini).
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3.5 py-1">
+            {newBahanErr && (
+              <div role="alert" className="rounded-md bg-destructive/10 text-destructive text-xs p-2.5">
+                {newBahanErr}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="quick-bahan-nama">Nama Bahan Baku</Label>
+              <Input
+                id="quick-bahan-nama"
+                value={newBahanNama}
+                onChange={(e) => setNewBahanNama(e.target.value)}
+                placeholder="Contoh: SYRUP LYCHEE MONIN"
+                className="h-10"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="quick-bahan-div">Divisi</Label>
+                <select
+                  id="quick-bahan-div"
+                  value={newBahanDiv}
+                  onChange={(e) => setNewBahanDiv(e.target.value as "bar" | "kitchen")}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="bar">Bar</option>
+                  <option value="kitchen">Kitchen</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="quick-bahan-jenis">Kelompok Bahan</Label>
+                <select
+                  id="quick-bahan-jenis"
+                  value={newBahanJenis}
+                  onChange={(e) => setNewBahanJenis(e.target.value as "BAHAN_BAKU" | "BAHAN_PRODUKSI")}
+                  className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="BAHAN_BAKU">Mentah &amp; Bumbu</option>
+                  <option value="BAHAN_PRODUKSI">Porsian / Siap Masak</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="quick-bahan-satuan">Satuan Stok</Label>
+                <Input
+                  id="quick-bahan-satuan"
+                  value={newBahanSatuan}
+                  onChange={(e) => setNewBahanSatuan(e.target.value.toUpperCase())}
+                  placeholder="GR / ML / PCS"
+                  className="h-10 uppercase"
+                />
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {["GR", "ML", "PCS", "PACK", "EKOR"].map((u) => (
+                    <button
+                      key={u}
+                      type="button"
+                      onClick={() => setNewBahanSatuan(u)}
+                      className={cn(
+                        "px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer",
+                        newBahanSatuan === u
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                      )}
+                    >
+                      {u}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="quick-bahan-min">Minimum Stok (opsional)</Label>
+                <Input
+                  id="quick-bahan-min"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={newBahanMinStok}
+                  onChange={(e) => setNewBahanMinStok(e.target.value)}
+                  placeholder="Kosongkan jika tidak ada"
+                  className="h-10"
+                />
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setNewBahanRowKey(null)}
+              disabled={createBahanMutation.isPending}
+              className="cursor-pointer"
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              onClick={() => createBahanMutation.mutate()}
+              disabled={createBahanMutation.isPending || !newBahanNama.trim() || !newBahanSatuan.trim()}
+              className="cursor-pointer"
+            >
+              {createBahanMutation.isPending ? "Menyimpan..." : "Simpan & Pilih Bahan"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
