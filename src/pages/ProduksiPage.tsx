@@ -26,6 +26,9 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { SearchableSelect } from "@/components/ui/searchable-select"
 import { PageHeader } from "@/components/common/PageHeader"
+import { QueryErrorState } from "@/components/common/QueryErrorState"
+import { ConfirmDialog } from "@/components/common/ConfirmDialog"
+import { toast } from "@/stores/toastStore"
 import { QuickRestockModal, type ShortageItem } from "@/components/barang-keluar/QuickRestockModal"
 
 interface Bahan {
@@ -75,6 +78,7 @@ interface PreviewRow {
   saldo: number
   sesudah: number
   cukup: boolean
+  isUtama: boolean
 }
 interface PreviewData {
   out: PreviewRow[]
@@ -96,10 +100,12 @@ export function ProduksiPage() {
   const [batchMultiplier, setBatchMultiplier] = useState(1)
   const [pendukungOpen, setPendukungOpen] = useState(false)
   const [restockOpen, setRestockOpen] = useState(false)
+  const [allowNegativePendukung, setAllowNegativePendukung] = useState(true)
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [success, setSuccess] = useState(false)
   const [preview, setPreview] = useState<PreviewData | null>(null)
 
-  const { data: master, isLoading, error: loadError } = useQuery({
+  const { data: master, isLoading, error: loadError, refetch } = useQuery({
     queryKey: ["produksi-master"],
     staleTime: 0,
     refetchOnMount: true,
@@ -150,7 +156,7 @@ export function ProduksiPage() {
     () => master?.allBahan.map((b) => ({
       id: b.id,
       label: b.nama,
-      hint: `${b.satuan} · ${b.jenis}`,
+      hint: `${b.satuan} · ${b.jenis === "BAHAN_PRODUKSI" ? "Olahan" : "Mentah"}`,
     })) ?? [],
     [master]
   )
@@ -180,7 +186,10 @@ export function ProduksiPage() {
     setBatchMultiplier(1)
     setPreview(null)
     setPendukungOpen(false)
-    const items = (master?.details ?? []).filter((d) => d.batch_id === batchId)
+    // Abaikan bahan asal yang sudah dinonaktifkan (tidak ada di master.bahan aktif)
+    const items = (master?.details ?? []).filter(
+      (d) => d.batch_id === batchId && master?.bahan.has(d.bahan_asal_id)
+    )
     const utamaIds = resolveUtamaIds(items, master?.bahan ?? new Map(), master?.hasIsUtamaCol ?? false)
     const mapped: Row[] = items
       .map((d) => ({
@@ -280,7 +289,7 @@ export function ProduksiPage() {
 
   const buildPreview = (customSaldo?: Map<string, number>): PreviewData => {
     const saldoMap = customSaldo ?? master?.saldo ?? new Map<string, number>()
-    const gabung = (rows: { bahan_id: string; qty: number; satuan?: string }[]) => {
+    const gabung = (rows: { bahan_id: string; qty: number; satuan?: string; isUtama?: boolean }[]) => {
       const acc = new Map<string, PreviewRow>()
       rows.forEach((r) => {
         const nama = master?.bahan.get(r.bahan_id)?.nama ?? "?"
@@ -289,6 +298,7 @@ export function ProduksiPage() {
         const prev = acc.get(r.bahan_id)
         if (prev) {
           prev.qty = roundQty(prev.qty + Number(r.qty))
+          prev.isUtama = prev.isUtama || Boolean(r.isUtama)
         } else {
           acc.set(r.bahan_id, {
             bahan_id: r.bahan_id,
@@ -298,6 +308,7 @@ export function ProduksiPage() {
             saldo,
             sesudah: saldo,
             cukup: true,
+            isUtama: Boolean(r.isUtama),
           })
         }
       })
@@ -312,6 +323,7 @@ export function ProduksiPage() {
       ...r,
       sesudah: roundQty(r.saldo + r.qty),
       cukup: true,
+      isUtama: true,
     }))
     return { out, in: inp }
   }
@@ -330,6 +342,11 @@ export function ProduksiPage() {
       saldo: r.saldo,
     }))
 
+  const utamaShortages = (preview?.out ?? []).filter((r) => !r.cukup && r.isUtama)
+  const pendukungShortages = (preview?.out ?? []).filter((r) => !r.cukup && !r.isUtama)
+  const hasBlockingShortages =
+    utamaShortages.length > 0 || (!allowNegativePendukung && pendukungShortages.length > 0)
+
   const handleAfterRestock = async () => {
     const { data: freshSaldo } = await supabase.from("v_saldo_bahan_baku").select("id, saldo_akhir")
     if (freshSaldo) {
@@ -345,7 +362,11 @@ export function ProduksiPage() {
     mutationFn: async () => {
       const payload = {
         p_tanggal: tanggal,
-        p_bahan_in: inRows.map((r) => ({ id: r.bahan_id, qty: Number(r.qty) })),
+        p_bahan_in: inRows.map((r) => ({
+          id: r.bahan_id,
+          qty: Number(r.qty),
+          allow_negative: !r.isUtama && allowNegativePendukung,
+        })),
         p_bahan_out: outRows.map((r) => ({ id: r.bahan_id, qty: Number(r.qty) })),
         p_catatan: catatan || null,
         p_created_by: profile?.id ?? null,
@@ -360,6 +381,7 @@ export function ProduksiPage() {
       queryClient.invalidateQueries({ queryKey: ["riwayat"] })
       queryClient.invalidateQueries({ queryKey: ["rekap-mutasi"] })
       queryClient.invalidateQueries({ queryKey: ["variance-details"] })
+      toast.success("Input Masak berhasil dicatat. Stok sudah diperbarui.")
       setSuccess(true)
       setPreview(null)
       setCatatan("")
@@ -371,12 +393,6 @@ export function ProduksiPage() {
       setTimeout(() => setSuccess(false), 3000)
     },
   })
-
-  const errorMessage = loadError
-    ? `Data BOM gagal dimuat. ${getErrorMessage(loadError)}`
-    : mutation.error
-      ? getErrorMessage(mutation.error)
-      : ""
 
   const getSatuan = (id: string, fallback?: string) => fallback || master?.bahan.get(id)?.satuan || ""
 
@@ -393,9 +409,12 @@ export function ProduksiPage() {
           <CheckCircle2 className="h-4 w-4 shrink-0" /> Masak tercatat. Stok bahan terpotong, stok hasil bertambah.
         </div>
       )}
-      {errorMessage && (
-        <div className="flex items-start gap-2 bg-destructive/10 text-destructive rounded-lg p-4 text-sm">
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" /> <span>{errorMessage}</span>
+      {loadError && (
+        <QueryErrorState title="Gagal memuat data Resep Masak" error={loadError} onRetry={() => refetch()} />
+      )}
+      {mutation.error && (
+        <div role="alert" className="flex items-start gap-2 bg-destructive/10 text-destructive rounded-lg p-4 text-sm">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" /> <span>{getErrorMessage(mutation.error)}</span>
         </div>
       )}
 
@@ -785,9 +804,19 @@ export function ProduksiPage() {
                         <span className={r.sesudah < 0 ? "text-destructive font-bold" : ""}>{formatNumber(r.sesudah)} {r.satuan}</span>
                       </td>
                       <td className="py-2.5 px-3 text-center">
-                        <span className={r.cukup ? "text-green-700 text-xs font-semibold bg-green-100 px-2 py-0.5 rounded-full" : "text-red-700 text-xs font-semibold bg-red-100 px-2 py-0.5 rounded-full"}>
-                          {r.cukup ? "✓ Mencukupi" : "✗ Stok Kurang"}
-                        </span>
+                        {r.cukup ? (
+                          <span className="text-green-700 text-xs font-semibold bg-green-100 px-2 py-0.5 rounded-full">
+                            ✓ Mencukupi
+                          </span>
+                        ) : !r.isUtama && allowNegativePendukung ? (
+                          <span className="text-amber-800 text-xs font-semibold bg-amber-100 px-2 py-0.5 rounded-full">
+                            ⚠ Minus (Bumbu)
+                          </span>
+                        ) : (
+                          <span className="text-red-700 text-xs font-semibold bg-red-100 px-2 py-0.5 rounded-full">
+                            ✗ Stok Kurang
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -796,19 +825,48 @@ export function ProduksiPage() {
             </div>
 
             {shortages.length > 0 && (
-              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <p className="text-xs text-amber-900">
-                  <b>{shortages.length} bahan/bumbu stoknya kurang</b> untuk menyimpan masak ini. Gunakan tombol di samping untuk input barang masuk cepat tanpa meninggalkan halaman ini.
-                </p>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="shrink-0 gap-1.5"
-                  onClick={() => setRestockOpen(true)}
-                >
-                  <PackagePlus className="h-4 w-4" />
-                  Input Barang Masuk Cepat ({shortages.length})
-                </Button>
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-amber-950 space-y-1">
+                    {utamaShortages.length > 0 && (
+                      <p>
+                        <b className="text-red-700">{utamaShortages.length} bahan utama stoknya kurang</b> — wajib isi barang masuk dulu sebelum simpan.
+                      </p>
+                    )}
+                    {pendukungShortages.length > 0 && (
+                      <p>
+                        <b>{pendukungShortages.length} bumbu/pendukung stoknya kurang di sistem.</b>{" "}
+                        {allowNegativePendukung
+                          ? "Masak tetap bisa disimpan (saldo bumbu akan tercatat minus untuk audit admin)."
+                          : "Isi barang masuk dulu atau centang opsi lanjut minus di bawah."}
+                      </p>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0 gap-1.5 bg-white cursor-pointer"
+                    onClick={() => setRestockOpen(true)}
+                  >
+                    <PackagePlus className="h-4 w-4" />
+                    Input Barang Masuk Cepat ({shortages.length})
+                  </Button>
+                </div>
+
+                {pendukungShortages.length > 0 && (
+                  <label className="flex items-center gap-2 text-xs text-amber-900 pt-2 border-t border-amber-200/80 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allowNegativePendukung}
+                      onChange={(e) => setAllowNegativePendukung(e.target.checked)}
+                      className="h-4 w-4 rounded border-amber-400"
+                    />
+                    <span>
+                      Izinkan <strong>bumbu &amp; pendukung</strong> tetap terpotong (saldo minus tercatat di laporan agar dapur tidak terhambat)
+                    </span>
+                  </label>
+                )}
               </div>
             )}
 
@@ -818,8 +876,8 @@ export function ProduksiPage() {
                 <Button variant="outline" onClick={() => setPreview(null)} className="w-full sm:w-auto">Tutup Preview</Button>
                 <Button
                   onClick={() => mutation.mutate()}
-                  disabled={mutation.isPending || shortages.length > 0}
-                  className="w-full sm:w-auto bg-green-700 hover:bg-green-800 text-white"
+                  disabled={mutation.isPending || hasBlockingShortages}
+                  className="w-full sm:w-auto bg-green-700 hover:bg-green-800 text-white cursor-pointer"
                 >
                   {mutation.isPending ? "Menyimpan..." : "Konfirmasi & Simpan Masak"}
                 </Button>
@@ -833,15 +891,19 @@ export function ProduksiPage() {
         <Button
           type="button"
           variant="outline"
-          className="h-11 w-full sm:w-auto"
+          className="h-11 w-full sm:w-auto cursor-pointer"
           onClick={() => {
-            setSelectedBatch("")
-            setBatchMultiplier(1)
-            setPreview(null)
-            setPendukungOpen(false)
-            setInRows([blankInRow(true)])
-            setOutRows([blankOutRow()])
-            setCatatan("")
+            const hasData = Boolean(selectedBatch || catatan.trim() || inRows.some((r) => r.bahan_id))
+            if (hasData) setResetConfirmOpen(true)
+            else {
+              setSelectedBatch("")
+              setBatchMultiplier(1)
+              setPreview(null)
+              setPendukungOpen(false)
+              setInRows([blankInRow(true)])
+              setOutRows([blankOutRow()])
+              setCatatan("")
+            }
           }}
         >
           Reset
@@ -863,6 +925,24 @@ export function ProduksiPage() {
         shortages={shortages}
         defaultCatatan={`Barang masuk cepat untuk Input Masak (${tanggal})`}
         onSuccess={handleAfterRestock}
+      />
+
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        onOpenChange={setResetConfirmOpen}
+        title="Reset Form Input Masak?"
+        description="Seluruh isian bahan terpakai dan hasil masak yang belum disimpan akan dikosongkan."
+        confirmLabel="Ya, Reset"
+        onConfirm={() => {
+          setSelectedBatch("")
+          setBatchMultiplier(1)
+          setPreview(null)
+          setPendukungOpen(false)
+          setInRows([blankInRow(true)])
+          setOutRows([blankOutRow()])
+          setCatatan("")
+          setResetConfirmOpen(false)
+        }}
       />
     </div>
   )

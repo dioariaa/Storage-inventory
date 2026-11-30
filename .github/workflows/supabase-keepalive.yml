@@ -1,0 +1,32 @@
+name: Supabase Free Tier Keep-Alive
+
+on:
+  schedule:
+    # Ping setiap 3 hari sekali (02:00 UTC) agar project Supabase Free Tier tidak kena auto-pause 7 hari
+    - cron: "0 2 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST API
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Lewati ping: isi GitHub Repository Secrets VITE_SUPABASE_URL dan VITE_SUPABASE_ANON_KEY terlebih dahulu."
+            exit 0
+          fi
+
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            "${SUPABASE_URL%/}/rest/v1/bahan_baku?select=id&limit=1" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}")
+
+          echo "Supabase keep-alive HTTP status: ${HTTP_CODE}"
+          if [ "$HTTP_CODE" -ge 500 ] || [ "$HTTP_CODE" -eq 000 ]; then
+            echo "Ping gagal dengan status ${HTTP_CODE}"
+            exit 1
+          fi

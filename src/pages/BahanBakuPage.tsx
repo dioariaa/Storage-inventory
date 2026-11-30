@@ -13,10 +13,12 @@ import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Plus, Pencil, Boxes, Search } from "lucide-react"
+import { Plus, Pencil, Boxes, Search, AlertTriangle } from "lucide-react"
 import { formatNumber, today, daysAgo, cn, getErrorMessage } from "@/lib/utils"
 import type { BahanBaku, SaldoBahanBaku } from "@/types/database"
 import { PageHeader } from "@/components/common/PageHeader"
+import { QueryErrorState } from "@/components/common/QueryErrorState"
+import { toast } from "@/stores/toastStore"
 
 const optionalNonNegNumber = z.preprocess(
   (v) => (v === "" || v === null || v === undefined ? undefined : Number(v)),
@@ -73,7 +75,7 @@ export function BahanBakuPage() {
     },
   })
 
-  const { data: saldoList, isLoading } = useQuery({
+  const { data: saldoList, isLoading, error: loadError, refetch } = useQuery({
     queryKey: ["saldo-bahan-baku", dateFrom, dateTo],
     enabled: Boolean(dateFrom && dateTo),
     queryFn: async () => {
@@ -108,15 +110,32 @@ export function BahanBakuPage() {
     },
   })
 
+  const { data: bomUsage } = useQuery({
+    queryKey: ["bom-usage-by-bahan"],
+    queryFn: async () => {
+      const [detRes, batchRes] = await Promise.all([
+        supabase.from("bom_batch_detail").select("batch_id, bahan_asal_id"),
+        supabase.from("bom_batch").select("id, bahan_hasil_id"),
+      ])
+      if (detRes.error || batchRes.error) return [] as { bahan_asal_id: string; hasil_id: string }[]
+      const batchHasil = new Map((batchRes.data ?? []).map((b: any) => [b.id, b.bahan_hasil_id as string]))
+      return (detRes.data ?? [])
+        .map((d: any) => ({ bahan_asal_id: d.bahan_asal_id as string, hasil_id: batchHasil.get(d.batch_id) ?? "" }))
+        .filter((x) => x.hasil_id)
+    },
+  })
+
   const {
     register,
     handleSubmit,
+    watch,
     reset,
     formState: { errors },
   } = useForm<FormData>({
     resolver: zodResolver(schema) as any,
     defaultValues: { is_active: true, stok_awal: 0 },
   })
+  const watchedIsActive = watch("is_active")
 
   const openCreate = () => {
     setEditItem(null)
@@ -166,6 +185,9 @@ export function BahanBakuPage() {
       queryClient.invalidateQueries({ queryKey: ["bahan-baku-aktif-full"] })
       queryClient.invalidateQueries({ queryKey: ["bom-admin"] })
       queryClient.invalidateQueries({ queryKey: ["produksi-master"] })
+      queryClient.invalidateQueries({ queryKey: ["recipes-all"] })
+      queryClient.invalidateQueries({ queryKey: ["all-recipes"] })
+      toast.success(editItem ? "Data bahan baku diperbarui." : "Bahan baku baru ditambahkan.")
       setOpen(false)
     },
   })
@@ -222,6 +244,10 @@ export function BahanBakuPage() {
         )}
       </PageHeader>
 
+      {loadError && (
+        <QueryErrorState title="Gagal memuat daftar Bahan Baku" error={loadError} onRetry={() => refetch()} />
+      )}
+
       {/* Filter Bar */}
       <Card>
         <CardContent className="p-4 sm:p-5 flex flex-wrap items-center gap-3">
@@ -252,8 +278,8 @@ export function BahanBakuPage() {
               aria-label="Filter jenis bahan"
             >
               <option value="all">Semua Jenis</option>
-              <option value="BAHAN_BAKU">Mentah</option>
-              <option value="BAHAN_PRODUKSI">Processed</option>
+              <option value="BAHAN_PRODUKSI">Porsian / Siap Masak</option>
+              <option value="BAHAN_BAKU">Mentah &amp; Bumbu</option>
             </select>
             <select
               value={sortBy}
@@ -370,7 +396,7 @@ export function BahanBakuPage() {
                         </td>
                         <td className="px-4 py-3 text-center">
                           <Badge variant={b.jenis === "BAHAN_PRODUKSI" ? "default" : "outline"}>
-                            {b.jenis === "BAHAN_PRODUKSI" ? "Processed" : "Mentah"}
+                            {b.jenis === "BAHAN_PRODUKSI" ? "Porsian" : "Mentah/Bumbu"}
                           </Badge>
                         </td>
                         <td className="px-4 py-3 text-muted-foreground">{b.satuan}</td>
@@ -378,9 +404,24 @@ export function BahanBakuPage() {
                         <td className="px-4 py-3 text-right tabular-nums text-green-700">+{formatNumber(b.total_in)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-red-600">-{formatNumber(b.total_out)}</td>
                         <td className="px-4 py-3 text-right font-bold">
-                          <span className={b.minimum_stok !== null && b.saldo_akhir <= (b.minimum_stok ?? 0) ? "text-amber-600" : ""}>
-                            {formatNumber(b.saldo_akhir)}
-                          </span>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {b.saldo_akhir < 0 && (
+                              <Badge variant="destructive" className="text-[10px] h-4 px-1">
+                                Minus
+                              </Badge>
+                            )}
+                            <span
+                              className={
+                                b.saldo_akhir < 0
+                                  ? "text-destructive"
+                                  : b.minimum_stok !== null && b.saldo_akhir <= (b.minimum_stok ?? 0)
+                                    ? "text-amber-600"
+                                    : ""
+                              }
+                            >
+                              {formatNumber(b.saldo_akhir)}
+                            </span>
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-right tabular-nums text-muted-foreground">
                           {b.minimum_stok !== null ? formatNumber(b.minimum_stok) : "-"}
@@ -450,7 +491,7 @@ export function BahanBakuPage() {
                         </div>
                         <div className="flex shrink-0 flex-col items-end gap-1">
                           <Badge variant={b.jenis === "BAHAN_PRODUKSI" ? "default" : "outline"}>
-                            {b.jenis === "BAHAN_PRODUKSI" ? "Processed" : "Mentah"}
+                            {b.jenis === "BAHAN_PRODUKSI" ? "Porsian" : "Mentah/Bumbu"}
                           </Badge>
                           <Badge variant={b.division === "bar" ? "default" : "secondary"}>
                             {b.division === "bar" ? "Bar" : "Kitchen"}
@@ -591,6 +632,41 @@ export function BahanBakuPage() {
               />
               <Label htmlFor="is_active">Bahan aktif</Label>
             </div>
+            {editItem && !watchedIsActive && (() => {
+              const usedMenus = usageMap[editItem.id] ?? []
+              const usedBomNames = Array.from(
+                new Set(
+                  (bomUsage ?? [])
+                    .filter((u) => u.bahan_asal_id === editItem.id)
+                    .map((u) => saldoList?.find((s) => s.id === u.hasil_id)?.nama)
+                    .filter(Boolean) as string[]
+                )
+              )
+              if (usedMenus.length === 0 && usedBomNames.length === 0) return null
+              return (
+                <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1.5">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+                    Bahan ini masih tercantum di resep aktif!
+                  </p>
+                  {usedMenus.length > 0 && (
+                    <p>
+                      <b>Dipakai di {usedMenus.length} menu:</b>{" "}
+                      {usedMenus.slice(0, 6).map((m) => m.nama).join(", ")}
+                      {usedMenus.length > 6 ? `, +${usedMenus.length - 6} menu lainnya` : ""}
+                    </p>
+                  )}
+                  {usedBomNames.length > 0 && (
+                    <p>
+                      <b>Dipakai di {usedBomNames.length} BOM:</b> {usedBomNames.join(", ")}
+                    </p>
+                  )}
+                  <p className="text-amber-800">
+                    Jika tetap dinonaktifkan, bahan ini akan otomatis <b>dilewati saat closing POS &amp; Input Masak</b> (tidak memotong stok), dan akan diberi tanda <b>Nonaktif</b> di halaman Recipe agar mudah Anda perbarui.
+                  </p>
+                </div>
+              )
+            })()}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setOpen(false)}>Batal</Button>
               <Button type="submit" disabled={mutation.isPending}>

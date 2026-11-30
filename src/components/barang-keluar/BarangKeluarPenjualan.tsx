@@ -9,8 +9,9 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { Plus, Trash2, Upload, Eye, CheckCircle2, Utensils, AlertTriangle, Coffee, PackagePlus } from "lucide-react"
+import { Upload, CheckCircle2, Utensils, AlertTriangle, Coffee, PackagePlus, RefreshCw } from "lucide-react"
 import { QuickRestockModal, type ShortageItem } from "./QuickRestockModal"
+import { toast } from "@/stores/toastStore"
 import type { Menu, SaldoBahanBaku, Recipe, BahanBaku } from "@/types/database"
 
 interface SaleItem {
@@ -29,8 +30,6 @@ interface ConsumptionRow {
   saldo_sebelum: number
   cukup: boolean
 }
-
-type Mode = "manual" | "pos"
 
 // Common alias mapping to connect POS names with Master Menu Bar
 const ALIAS_MAP: Record<string, string> = {
@@ -64,18 +63,17 @@ const ALIAS_MAP: Record<string, string> = {
   "coklat hazelnut": "Coklat Hazelnut (Dingin)",
 }
 
-// Keywords identifying kitchen / food items to ignore automatically
+// Keywords identifying kitchen / food items to ignore automatically if not in Master Menu
 const KITCHEN_KEYWORDS = [
   "nasi", "ayam", "bebek", "goreng", "mie", "bihun", "sayur", "lontong", "bubur",
   "burger", "pizza", "chips", "iga", "sandwich", "wings", "macaroni", "singkong",
-  "pisang", "gado", "finger", "rice bowl", "breakfast", "steak", "bakar"
+  "pisang", "gado", "finger", "rice bowl", "breakfast", "steak", "bakar",
 ]
 
 export function BarangKeluarPenjualan() {
   const { profile } = useAuthStore()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
-  const [inputMode, setInputMode] = useState<Mode>("pos")
   const [tglPenjualan, setTglPenjualan] = useState(today())
   const [saleItems, setSaleItems] = useState<SaleItem[]>([])
   const [kitchenItems, setKitchenItems] = useState<{ nama: string; qty: number }[]>([])
@@ -111,22 +109,17 @@ export function BarangKeluarPenjualan() {
   const { data: allRecipes } = useQuery({
     queryKey: ["all-recipes"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("recipe")
-        .select("*, bahan_baku(*)")
+      const { data, error } = await supabase.from("recipe").select("*, bahan_baku(*)")
       if (error) throw error
       return data as (Recipe & { bahan_baku: BahanBaku })[]
     },
   })
 
-  // Fuzzy matching helpers
   const normalize = (s: string) =>
     s.toLowerCase().replace(/&/g, " and ").replace(/-/g, " ").replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim()
 
   const getTokens = (s: string) => {
-    const n = normalize(s)
-    const tokens = n.split(" ").filter((w) => w.length > 0)
-    // synonyms
+    const tokens = normalize(s).split(" ").filter((w) => w.length > 0)
     const has = (w: string) => tokens.includes(w)
     if (has("rice") && has("bowl")) {
       tokens.splice(tokens.indexOf("rice"), 1)
@@ -135,9 +128,6 @@ export function BarangKeluarPenjualan() {
     }
     if (has("wings")) {
       tokens[tokens.indexOf("wings")] = "wing"
-    }
-    if (has("bihun") && has("goreng")) {
-      // keep both
     }
     return tokens
   }
@@ -161,7 +151,6 @@ export function BarangKeluarPenjualan() {
     if (!menuList || menuList.length === 0) return undefined
     const vNorm = normalizeVariant(rawVariant)
 
-    // 0. Jika ada kolom varian (mis. Panas/Dingin/Coklat/Vanilla/Strawberry), prioritaskan kecocokan exact dengan varian
     if (vNorm) {
       const candidates = [
         normalize(`${rawName} ${vNorm}`),
@@ -173,23 +162,18 @@ export function BarangKeluarPenjualan() {
     }
 
     const n = normalize(rawName)
-
-    // 1. Exact
     let m = menuList.find((x) => normalize(x.nama) === n)
     if (m) return m
 
-    // 2. ALIAS_MAP
     const aliasTarget = ALIAS_MAP[n]
     if (aliasTarget) {
       m = menuList.find((x) => normalize(x.nama) === normalize(aliasTarget))
       if (m) return m
     }
 
-    // 3. Substring
     m = menuList.find((x) => normalize(x.nama).includes(n) || n.includes(normalize(x.nama)))
     if (m) return m
 
-    // 4. Token overlap threshold
     let best: Menu | undefined
     let bestScore = 0
     for (const x of menuList) {
@@ -202,6 +186,44 @@ export function BarangKeluarPenjualan() {
     if (best && bestScore >= 0.5) return best
     return undefined
   }
+
+  const calculateConsumption = (customSaldo?: SaldoBahanBaku[], customSales?: SaleItem[]): ConsumptionRow[] => {
+    const activeSaldo = customSaldo ?? saldoList
+    const activeSales = customSales ?? saleItems
+    if (!allRecipes || !activeSaldo) return []
+
+    const consumptionMap: Record<string, { qty: number; bahan: BahanBaku }> = {}
+
+    for (const sale of activeSales) {
+      if (!sale.menu_id || sale.qty_terjual <= 0) continue
+      const recipes = allRecipes.filter((r) => r.menu_id === sale.menu_id)
+      for (const r of recipes) {
+        // Lewati bahan baku yang sudah dinonaktifkan (is_active = false)
+        if (!r.bahan_baku || r.bahan_baku.is_active === false) continue
+        const total = r.qty * sale.qty_terjual
+        if (consumptionMap[r.bahan_baku_id]) {
+          consumptionMap[r.bahan_baku_id].qty += total
+        } else {
+          consumptionMap[r.bahan_baku_id] = { qty: total, bahan: r.bahan_baku }
+        }
+      }
+    }
+
+    return Object.entries(consumptionMap)
+      .map(([bahan_baku_id, { qty, bahan }]) => {
+        const saldo = activeSaldo.find((s) => s.id === bahan_baku_id)?.saldo_akhir ?? 0
+        return {
+          bahan_baku_id,
+          bahan_baku_nama: bahan?.nama || "Bahan Baku",
+          satuan: bahan?.satuan || "GR",
+          total_qty: qty,
+          saldo_sebelum: saldo,
+          cukup: saldo >= qty,
+        }
+      })
+      .sort((a, b) => a.bahan_baku_nama.localeCompare(b.bahan_baku_nama))
+  }
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = ""
@@ -223,7 +245,6 @@ export function BarangKeluarPenjualan() {
           return
         }
 
-        // 1. Cek apakah ada tanggal laporan di baris awal (misal: "Report Generated At : 2026-11-21 16:48:25")
         for (let r = 0; r < Math.min(5, rawRows.length); r++) {
           const rowStr = rawRows[r].join(" ")
           const dateMatch = rowStr.match(/(\d{4}-\d{2}-\d{2})/)
@@ -233,7 +254,6 @@ export function BarangKeluarPenjualan() {
           }
         }
 
-        // 2. Cari baris header (termasuk opsional kolom Varian / Option untuk Panas/Dingin/Rasa)
         let headerRowIdx = -1
         let colMenuIdx = -1
         let colVariantIdx = -1
@@ -270,8 +290,7 @@ export function BarangKeluarPenjualan() {
           return
         }
 
-        // 3. Baca data transaksi penjualan
-        const barSales: SaleItem[] = []
+        const matchedSales: SaleItem[] = []
         const kitchen: { nama: string; qty: number }[] = []
         const unrecognized: string[] = []
 
@@ -285,11 +304,10 @@ export function BarangKeluarPenjualan() {
 
           if (!rawMenuName || rawQty <= 0) continue
 
-          // Cari kecocokan di Master Menu (Bar & Kitchen) via fuzzy matching + varian
           const matchedMenu = findBestMenuMatch(rawMenuName, rawVariant)
 
           if (matchedMenu) {
-            barSales.push({
+            matchedSales.push({
               menu_id: matchedMenu.id,
               menu_nama: matchedMenu.nama,
               qty_terjual: rawQty,
@@ -297,7 +315,6 @@ export function BarangKeluarPenjualan() {
               isKitchen: matchedMenu.division === "kitchen",
             })
           } else {
-            // Tidak ada di master menu — catat sebagai makanan/dapur bila cocok keyword
             const lowerName = rawMenuName.toLowerCase()
             const isKitchen = KITCHEN_KEYWORDS.some((k) => lowerName.includes(k))
             if (isKitchen) {
@@ -308,9 +325,17 @@ export function BarangKeluarPenjualan() {
           }
         }
 
-        setSaleItems(barSales)
+        setSaleItems(matchedSales)
         setKitchenItems(kitchen)
         setUnmapped(unrecognized)
+
+        // Auto-preview langsung setelah upload (pangkas 1 klik perantara!)
+        const computed = calculateConsumption(undefined, matchedSales)
+        if (computed.length > 0) {
+          setPreview(computed)
+        } else if (matchedSales.length > 0) {
+          setError("Menu terdeteksi tetapi belum ada resep yang terdaftar untuk memotong bahan baku.")
+        }
       } catch (err: any) {
         setError(`Gagal membaca file: ${err.message}`)
       }
@@ -318,44 +343,29 @@ export function BarangKeluarPenjualan() {
     reader.readAsBinaryString(file)
   }
 
-  const calculateConsumption = (customSaldo?: SaldoBahanBaku[]): ConsumptionRow[] => {
-    const activeSaldo = customSaldo ?? saldoList
-    if (!allRecipes || !activeSaldo) return []
-
-    const consumptionMap: Record<string, { qty: number; bahan: BahanBaku }> = {}
-
-    for (const sale of saleItems) {
-      if (!sale.menu_id || sale.qty_terjual <= 0) continue
-      const recipes = allRecipes.filter((r) => r.menu_id === sale.menu_id)
-      for (const r of recipes) {
-        const total = r.qty * sale.qty_terjual
-        if (consumptionMap[r.bahan_baku_id]) {
-          consumptionMap[r.bahan_baku_id].qty += total
-        } else {
-          consumptionMap[r.bahan_baku_id] = { qty: total, bahan: r.bahan_baku }
-        }
-      }
-    }
-
-    return Object.entries(consumptionMap).map(([bahan_baku_id, { qty, bahan }]) => {
-      const saldo = activeSaldo.find((s) => s.id === bahan_baku_id)?.saldo_akhir ?? 0
-      return {
-        bahan_baku_id,
-        bahan_baku_nama: bahan?.nama || "Bahan Baku",
-        satuan: bahan?.satuan || "Gram",
-        total_qty: qty,
-        saldo_sebelum: saldo,
-        cukup: saldo >= qty,
-      }
-    }).sort((a, b) => a.bahan_baku_nama.localeCompare(b.bahan_baku_nama))
-  }
-
   const menusWithoutRecipe = allRecipes
     ? Array.from(
         new Set(
           saleItems
-            .filter((s) => s.menu_id && s.qty_terjual > 0 && !allRecipes.some((r) => r.menu_id === s.menu_id))
+            .filter(
+              (s) =>
+                s.menu_id &&
+                s.qty_terjual > 0 &&
+                !allRecipes.some((r) => r.menu_id === s.menu_id && r.bahan_baku?.is_active !== false)
+            )
             .map((s) => s.menu_nama)
+        )
+      )
+    : []
+
+  const skippedInactiveBahan = allRecipes
+    ? Array.from(
+        new Set(
+          saleItems.flatMap((s) =>
+            allRecipes
+              .filter((r) => r.menu_id === s.menu_id && r.bahan_baku?.is_active === false)
+              .map((r) => r.bahan_baku.nama)
+          )
         )
       )
     : []
@@ -380,11 +390,11 @@ export function BarangKeluarPenjualan() {
     }
   }
 
-  const handlePreview = () => {
+  const handleRefreshPreview = () => {
     setError(null)
     const rows = calculateConsumption()
     if (rows.length === 0) {
-      setError("Tidak ada konsumsi bahan yang dapat dihitung. Pastikan menu Bar yang diimport memiliki Recipe.")
+      setError("Tidak ada konsumsi bahan yang dapat dihitung. Pastikan menu yang diimport memiliki Resep.")
       return
     }
     setPreview(rows)
@@ -402,17 +412,14 @@ export function BarangKeluarPenjualan() {
       if (validSales.length === 0) throw new Error("Tidak ada menu terjual yang valid.")
 
       const totalQty = validSales.reduce((acc, s) => acc + s.qty_terjual, 0)
-      const metode = inputMode === "pos" ? "POS_IMPORT" : "MANUAL"
-      const posImportRef =
-        inputMode === "pos" && posFilename
-          ? `POS:${tglPenjualan}:${posFilename}:${totalQty}:${validSales.length}`
-          : null
-      const catatan = `Penjualan ${inputMode === "pos" ? `POS (${posFilename})` : "Manual"}: ${tglPenjualan}`
+      const posImportRef = posFilename
+        ? `POS:${tglPenjualan}:${posFilename}:${totalQty}:${validSales.length}`
+        : null
+      const catatan = `Penjualan POS (${posFilename || "File"}): ${tglPenjualan}`
 
-      // Coba RPC atomik 018 dulu (aman untuk Staff & Admin + anti double-import)
       const rpcRes = await (supabase as any).rpc("catat_penjualan", {
         p_tanggal: tglPenjualan,
-        p_metode: metode,
+        p_metode: "POS_IMPORT",
         p_pos_filename: posFilename || null,
         p_pos_import_ref: posImportRef,
         p_catatan: catatan,
@@ -427,7 +434,6 @@ export function BarangKeluarPenjualan() {
           msg.includes("catat_penjualan")
         if (!missingFn) throw rpcRes.error
 
-        // Fallback standar bila migrasi 018 belum dijalankan
         if (posImportRef) {
           const { data: dup } = await supabase
             .from("transaksi")
@@ -446,7 +452,7 @@ export function BarangKeluarPenjualan() {
           .from("penjualan")
           .insert({
             tgl_penjualan: tglPenjualan,
-            metode,
+            metode: "POS_IMPORT",
             pos_filename: posFilename || null,
             catatan,
             is_posted: true,
@@ -458,13 +464,13 @@ export function BarangKeluarPenjualan() {
         if (penjErr) throw penjErr
 
         const penjId = (penj as any).id
-
-        const penjDetails = validSales.map((s) => ({
-          penjualan_id: penjId,
-          menu_id: s.menu_id,
-          qty_terjual: s.qty_terjual,
-        }))
-        const { error: pdErr } = await supabase.from("penjualan_detail").insert(penjDetails as any)
+        const { error: pdErr } = await supabase.from("penjualan_detail").insert(
+          validSales.map((s) => ({
+            penjualan_id: penjId,
+            menu_id: s.menu_id,
+            qty_terjual: s.qty_terjual,
+          })) as any
+        )
         if (pdErr) throw pdErr
 
         const { data: trx, error: trxErr } = await supabase
@@ -472,7 +478,7 @@ export function BarangKeluarPenjualan() {
           .insert({
             tgl_transaksi: tglPenjualan,
             jenis: "OUT",
-            sumber: inputMode === "pos" ? "POS_IMPORT" : "MANUAL_SALE",
+            sumber: "POS_IMPORT",
             alasan_out: "OPERATIONAL",
             catatan,
             is_posted: true,
@@ -486,18 +492,17 @@ export function BarangKeluarPenjualan() {
         if (trxErr) throw trxErr
 
         const trxId = (trx as any).id
-
-        const trxDetails = preview.map((row) => ({
-          transaksi_id: trxId,
-          bahan_baku_id: row.bahan_baku_id,
-          qty: row.total_qty,
-          saldo_sebelum: row.saldo_sebelum,
-          saldo_sesudah: row.saldo_sebelum - row.total_qty,
-        }))
-        const { error: tdErr } = await supabase.from("transaksi_detail").insert(trxDetails as any)
+        const { error: tdErr } = await supabase.from("transaksi_detail").insert(
+          preview.map((row) => ({
+            transaksi_id: trxId,
+            bahan_baku_id: row.bahan_baku_id,
+            qty: row.total_qty,
+            saldo_sebelum: row.saldo_sebelum,
+            saldo_sesudah: row.saldo_sebelum - row.total_qty,
+          })) as any
+        )
         if (tdErr) throw tdErr
 
-        // Best-effort link transaksi_id (bisa ditolak RLS untuk staff sebelum 018; tidak fatal)
         await supabase
           .from("penjualan")
           .update({ transaksi_id: trxId } as any)
@@ -511,6 +516,7 @@ export function BarangKeluarPenjualan() {
       queryClient.invalidateQueries({ queryKey: ["riwayat"] })
       queryClient.invalidateQueries({ queryKey: ["rekap-mutasi"] })
       queryClient.invalidateQueries({ queryKey: ["variance-details"] })
+      toast.success("Penjualan POS berhasil disimpan & stok bahan sudah dipotong.")
       setSuccess(true)
       setSaleItems([])
       setKitchenItems([])
@@ -524,228 +530,146 @@ export function BarangKeluarPenjualan() {
   return (
     <div className="space-y-6">
       {success && (
-        <div className="bg-green-50 border border-green-200 text-green-800 rounded-lg p-4 text-sm flex items-center gap-2">
-          <CheckCircle2 className="h-5 w-5 text-green-600" />
-          <span>Transaksi penjualan berhasil diposting! Stok bahan baku telah otomatis dipotong.</span>
+        <div role="status" className="bg-green-50 border border-green-200 text-green-800 rounded-lg p-4 text-sm flex items-center gap-2">
+          <CheckCircle2 className="h-5 w-5 text-green-600 shrink-0" aria-hidden="true" />
+          <span>Transaksi penjualan berhasil disimpan! Stok bahan baku telah otomatis dipotong.</span>
         </div>
       )}
       {error && (
-        <div className="bg-destructive/10 text-destructive rounded-lg p-4 text-sm flex items-center gap-2">
-          <AlertTriangle className="h-5 w-5 text-destructive shrink-0" />
+        <div role="alert" className="bg-destructive/10 text-destructive rounded-lg p-4 text-sm flex items-center gap-2">
+          <AlertTriangle className="h-5 w-5 text-destructive shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
 
-      {/* Input mode selector */}
-      <div className="flex gap-2">
-        <Button size="sm" variant={inputMode === "pos" ? "default" : "outline"} onClick={() => setInputMode("pos")}>
-          <Upload className="h-4 w-4 mr-1.5" /> Import File POS
-        </Button>
-        <Button size="sm" variant={inputMode === "manual" ? "default" : "outline"} onClick={() => setInputMode("manual")}>
-          Input Manual Menu
-        </Button>
-      </div>
-
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <Coffee className="h-5 w-5 text-primary" />
-            {inputMode === "pos" ? "Upload & Analisis Penjualan POS" : "Input Menu Terjual"}
+            <Coffee className="h-5 w-5 text-primary" aria-hidden="true" />
+            Upload &amp; Analisis Penjualan POS
           </CardTitle>
           <CardDescription>
-            {inputMode === "pos"
-              ? "Sistem secara cerdas membaca menu Bar, memfilter pesanan makanan/dapur, dan menghitung total pemakaian bahan baku."
-              : "Masukkan jumlah menu yang terjual secara manual."}
+            Upload file export POS (Moka / iSeller / Pawoon) — potongan bahan baku langsung dihitung otomatis begitu file dipilih.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           <div className="space-y-1.5 max-w-xs">
-            <Label>Tanggal Penjualan</Label>
-            <Input type="date" value={tglPenjualan} onChange={(e) => setTglPenjualan(e.target.value)} />
+            <Label htmlFor="tgl-pos">Tanggal Penjualan</Label>
+            <Input id="tgl-pos" type="date" value={tglPenjualan} onChange={(e) => setTglPenjualan(e.target.value)} />
           </div>
 
-          {inputMode === "pos" ? (
-            <div className="space-y-4">
-              <div
-                className="border-2 border-dashed rounded-lg p-6 text-center cursor-pointer hover:border-primary transition-colors bg-muted/10"
-                onClick={() => fileRef.current?.click()}
-              >
-                <Upload className="h-8 w-8 mx-auto text-primary mb-2" />
-                <p className="text-sm font-semibold text-foreground">
-                  {posFilename ? posFilename : "Klik untuk pilih file export POS (CSV / Excel)"}
-                </p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Mendukung file export standar seperti Moka, iSeller, Pawoon, dll (.csv, .xlsx, .xls)
-                </p>
+          <div
+            className="border-2 border-dashed rounded-lg p-6 text-center cursor-pointer hover:border-primary transition-colors bg-muted/10"
+            onClick={() => fileRef.current?.click()}
+          >
+            <Upload className="h-8 w-8 mx-auto text-primary mb-2" aria-hidden="true" />
+            <p className="text-sm font-semibold text-foreground">
+              {posFilename ? posFilename : "Klik untuk pilih file export POS (CSV / Excel)"}
+            </p>
+            <p className="text-xs text-muted-foreground mt-1">
+              Mendukung file export standar (.csv, .xlsx, .xls)
+            </p>
+          </div>
+          <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleFileUpload} />
+
+          {(saleItems.length > 0 || kitchenItems.length > 0 || unmapped.length > 0) && (
+            <div className="space-y-4 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-green-50 border border-green-200 rounded-md p-3">
+                  <p className="text-xs text-green-700 font-semibold">Menu Terdeteksi</p>
+                  <p className="text-xl font-bold text-green-800">{saleItems.length} menu</p>
+                  <p className="text-xs text-green-600 mt-0.5">
+                    Total {saleItems.reduce((acc, s) => acc + s.qty_terjual, 0)} porsi terjual
+                  </p>
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
+                  <p className="text-xs text-muted-foreground font-semibold flex items-center gap-1">
+                    <Utensils className="h-3.5 w-3.5" aria-hidden="true" /> Makanan di Luar Master
+                  </p>
+                  <p className="text-xl font-bold text-slate-700">{kitchenItems.length} menu</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">Tidak terdaftar, otomatis diabaikan</p>
+                </div>
+
+                <div className="bg-amber-50 border border-amber-200 rounded-md p-3">
+                  <p className="text-xs text-amber-800 font-semibold">Tidak Dikenali</p>
+                  <p className="text-xl font-bold text-amber-900">{unmapped.length} item</p>
+                  <p className="text-xs text-amber-700 mt-0.5">Bukan menu yang terdaftar</p>
+                </div>
               </div>
-              <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleFileUpload} />
 
-              {/* STATS HASIL IMPORT */}
-              {(saleItems.length > 0 || kitchenItems.length > 0 || unmapped.length > 0) && (
-                <div className="space-y-4 pt-2">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="bg-green-50 border border-green-200 rounded-md p-3">
-                      <p className="text-xs text-green-700 font-semibold">Menu Terdeteksi (Bar &amp; Kitchen)</p>
-                      <p className="text-xl font-bold text-green-800">{saleItems.length} menu</p>
-                      <p className="text-xs text-green-600 mt-0.5">
-                        Total {saleItems.reduce((acc, s) => acc + s.qty_terjual, 0)} porsi terjual
-                      </p>
-                    </div>
-
-                    <div className="bg-slate-50 border border-slate-200 rounded-md p-3">
-                      <p className="text-xs text-muted-foreground font-semibold flex items-center gap-1">
-                        <Utensils className="h-3.5 w-3.5" /> Makanan di Luar Master Menu
-                      </p>
-                      <p className="text-xl font-bold text-slate-700">{kitchenItems.length} menu</p>
-                      <p className="text-xs text-muted-foreground mt-0.5">Tidak terdaftar, otomatis diabaikan</p>
-                    </div>
-
-                    <div className="bg-amber-50 border border-amber-200 rounded-md p-3">
-                      <p className="text-xs text-amber-800 font-semibold">Tidak Dikenali</p>
-                      <p className="text-xl font-bold text-amber-900">{unmapped.length} item</p>
-                      <p className="text-xs text-amber-700 mt-0.5">Bukan menu yang terdaftar</p>
-                    </div>
+              {saleItems.length > 0 && (
+                <div className="border rounded-md overflow-hidden">
+                  <div className="bg-muted/40 px-3 py-2 text-xs font-semibold border-b flex items-center justify-between">
+                    <span>Menu Terdeteksi ({saleItems.length})</span>
+                    <Button type="button" variant="ghost" size="sm" className="h-7 text-xs gap-1 cursor-pointer" onClick={handleRefreshPreview}>
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" /> Hitung Ulang
+                    </Button>
                   </div>
-
-                  {/* TABEL MENU BAR YANG AKAN DIPROSES */}
-                  {saleItems.length > 0 && (
-                    <div className="border rounded-md overflow-hidden">
-                      <div className="bg-muted/40 px-3 py-2 text-xs font-semibold border-b">
-                        Daftar Menu yang Akan Dihitung Konsumsi Bahan (Bar &amp; Kitchen):
-                      </div>
-                      <div className="max-h-56 overflow-y-auto">
-                        <table className="w-full text-xs">
-                          <tbody>
-                            {saleItems.map((item, idx) => (
-                              <tr key={idx} className="border-b last:border-0 hover:bg-muted/20">
-                                <td className="py-2 px-3 font-medium">{item.menu_nama}</td>
-                                <td className="py-2 px-3">
-                                  <Badge variant="outline" className="text-[10px]">
-                                    {item.isKitchen ? "Kitchen" : "Bar"}
-                                  </Badge>
-                                </td>
-                                <td className="py-2 px-3 text-right">
-                                  <Badge variant="outline">{item.qty_terjual} terjual</Badge>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* DAFTAR MAKANAN YANG DIABAIKAN (COLLAPSIBLE / RINGKAS) */}
-                  {kitchenItems.length > 0 && (
-                    <div className="text-xs bg-muted/20 border rounded-md p-3 text-muted-foreground">
-                      <span className="font-semibold text-foreground">
-                        Item Dapur / Makanan ({kitchenItems.length}) diabaikan dari inventori Berlaris:
-                      </span>{" "}
-                      {kitchenItems.map((k) => `${k.nama} (${k.qty})`).join(", ")}
-                    </div>
-                  )}
+                  <div className="max-h-48 overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <tbody>
+                        {saleItems.map((item, idx) => (
+                          <tr key={idx} className="border-b last:border-0 hover:bg-muted/20">
+                            <td className="py-2 px-3 font-medium">{item.menu_nama}</td>
+                            <td className="py-2 px-3">
+                              <Badge variant="outline" className="text-[10px]">
+                                {item.isKitchen ? "Kitchen" : "Bar"}
+                              </Badge>
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <Badge variant="outline">{item.qty_terjual} terjual</Badge>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
-            </div>
-          ) : (
-            /* MANUAL INPUT MODE */
-            <div className="space-y-3">
-              <Label>Daftar Menu Terjual</Label>
-              {saleItems.map((item, index) => (
-                <div key={index} className="flex gap-3 items-center">
-                  <div className="flex-1">
-                    <select
-                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      value={item.menu_id}
-                      onChange={(e) => {
-                        const updated = [...saleItems]
-                        const menu = menuList?.find((m) => m.id === e.target.value)
-                        updated[index] = {
-                          ...updated[index],
-                          menu_id: e.target.value,
-                          menu_nama: menu?.nama ?? "",
-                          matched: !!menu,
-                        }
-                        setSaleItems(updated)
-                        setPreview(null)
-                      }}
-                    >
-                      <option value="">-- Pilih Menu Bar --</option>
-                      {menuList?.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.nama}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="w-28">
-                    <Input
-                      type="number"
-                      min="1"
-                      value={item.qty_terjual || ""}
-                      onChange={(e) => {
-                        const updated = [...saleItems]
-                        updated[index] = { ...updated[index], qty_terjual: parseFloat(e.target.value) || 0 }
-                        setSaleItems(updated)
-                        setPreview(null)
-                      }}
-                      placeholder="Qty"
-                    />
-                  </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="text-destructive"
-                    onClick={() => setSaleItems(saleItems.filter((_, i) => i !== index))}
-                    disabled={saleItems.length === 1}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              ))}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  setSaleItems([...saleItems, { menu_id: "", menu_nama: "", qty_terjual: 1, matched: false }])
-                }
-              >
-                <Plus className="h-4 w-4 mr-1" /> Tambah Baris Menu
-              </Button>
-            </div>
-          )}
 
-          {saleItems.length > 0 && (
-            <div className="space-y-3 pt-2">
               {menusWithoutRecipe.length > 0 && (
                 <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-md p-3 text-xs flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                   <span>
                     <b>{menusWithoutRecipe.length} menu belum memiliki resep</b> sehingga bahan bakunya tidak akan terpotong:{" "}
                     {menusWithoutRecipe.join(", ")}
                   </span>
                 </div>
               )}
-              <Button type="button" onClick={handlePreview} className="gap-2">
-                <Eye className="h-4 w-4" /> Hitung &amp; Preview Pemotongan Bahan Baku
-              </Button>
+
+              {skippedInactiveBahan.length > 0 && (
+                <div className="bg-slate-50 border border-slate-200 text-slate-700 rounded-md p-3 text-xs flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>
+                    <b>{skippedInactiveBahan.length} bahan nonaktif pada resep otomatis dilewati</b> (tidak memotong stok):{" "}
+                    {skippedInactiveBahan.join(", ")}
+                  </span>
+                </div>
+              )}
+
+              {kitchenItems.length > 0 && (
+                <div className="text-xs bg-muted/20 border rounded-md p-3 text-muted-foreground">
+                  <span className="font-semibold text-foreground">
+                    Item di luar master ({kitchenItems.length}) diabaikan:
+                  </span>{" "}
+                  {kitchenItems.map((k) => `${k.nama} (${k.qty})`).join(", ")}
+                </div>
+              )}
             </div>
           )}
         </CardContent>
       </Card>
 
-      {/* HASIL PREVIEW KONSUMSI BAHAN BAKU */}
       {preview && (
         <Card className="border-primary/40 shadow-sm">
           <CardHeader>
             <CardTitle className="text-base flex items-center justify-between">
-              <span>Hasil Perhitungan Konsumsi Bahan Baku</span>
-              <Badge variant="outline">{preview.length} jenis bahan baku keluar</Badge>
+              <span>Preview Pemotongan Bahan Baku</span>
+              <Badge variant="outline">{preview.length} bahan keluar</Badge>
             </CardTitle>
             <CardDescription>
-              Di bawah adalah total bahan baku yang akan dipotong dari saldo inventori Berlaris. Periksa saldo sebelum melakukan posting transaksi.
+              Periksa kecukupan stok di bawah lalu klik <b>Simpan &amp; Potong Stok</b>.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -754,23 +678,23 @@ export function BarangKeluarPenjualan() {
                 <thead>
                   <tr className="border-b bg-muted/30">
                     <th className="text-left py-2 px-3 font-semibold">Nama Bahan Baku</th>
-                    <th className="text-right py-2 px-3 font-semibold text-red-600">Total Pengurangan (OUT)</th>
+                    <th className="text-right py-2 px-3 font-semibold text-red-600">Keluar</th>
                     <th className="text-right py-2 px-3 font-semibold">Saldo Saat Ini</th>
-                    <th className="text-right py-2 px-3 font-semibold">Saldo Setelahnya</th>
-                    <th className="text-center py-2 px-3 font-semibold">Status Stok</th>
+                    <th className="text-right py-2 px-3 font-semibold">Sisa Setelahnya</th>
+                    <th className="text-center py-2 px-3 font-semibold">Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {preview.map((row) => (
                     <tr key={row.bahan_baku_id} className="border-b hover:bg-muted/20">
                       <td className="py-2.5 px-3 font-medium">{row.bahan_baku_nama}</td>
-                      <td className="py-2.5 px-3 text-right font-bold text-red-600">
+                      <td className="py-2.5 px-3 text-right font-bold text-red-600 tabular-nums">
                         -{formatNumber(row.total_qty)} {row.satuan}
                       </td>
-                      <td className="py-2.5 px-3 text-right text-muted-foreground">
+                      <td className="py-2.5 px-3 text-right text-muted-foreground tabular-nums">
                         {formatNumber(row.saldo_sebelum)} {row.satuan}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-semibold">
+                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums">
                         <span className={row.saldo_sebelum - row.total_qty < 0 ? "text-destructive font-bold" : ""}>
                           {formatNumber(row.saldo_sebelum - row.total_qty)} {row.satuan}
                         </span>
@@ -778,11 +702,11 @@ export function BarangKeluarPenjualan() {
                       <td className="py-2.5 px-3 text-center">
                         {row.cukup ? (
                           <span className="text-green-700 text-xs font-semibold bg-green-100 px-2 py-0.5 rounded-full">
-                            ✓ Mencukupi
+                            ✓ Cukup
                           </span>
                         ) : (
                           <span className="text-red-700 text-xs font-semibold bg-red-100 px-2 py-0.5 rounded-full">
-                            ✗ Stok Kurang
+                            ✗ Kurang
                           </span>
                         )}
                       </td>
@@ -795,15 +719,15 @@ export function BarangKeluarPenjualan() {
             {shortages.length > 0 && (
               <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <p className="text-xs text-amber-900">
-                  <b>{shortages.length} bahan baku stoknya kurang</b> untuk memposting penjualan ini. Jika belanja hari ini belum sempat dicatat, gunakan tombol di samping untuk input barang masuk cepat tanpa meninggalkan halaman ini.
+                  <b>{shortages.length} bahan baku stoknya kurang</b>. Jika belanja hari ini belum sempat dicatat, klik tombol di samping untuk input barang masuk cepat tanpa keluar halaman.
                 </p>
                 <Button
                   type="button"
                   size="sm"
-                  className="shrink-0 gap-1.5"
+                  className="shrink-0 gap-1.5 cursor-pointer"
                   onClick={() => setRestockOpen(true)}
                 >
-                  <PackagePlus className="h-4 w-4" />
+                  <PackagePlus className="h-4 w-4" aria-hidden="true" />
                   Input Barang Masuk Cepat ({shortages.length})
                 </Button>
               </div>
@@ -811,18 +735,18 @@ export function BarangKeluarPenjualan() {
 
             <div className="flex flex-col sm:flex-row justify-between items-center gap-3 pt-3 border-t">
               <p className="text-xs text-muted-foreground">
-                *Stok hanya akan berkurang di Dashboard setelah Anda menekan tombol Konfirmasi.
+                *Stok hanya berkurang setelah Anda menekan tombol Simpan &amp; Potong Stok.
               </p>
               <div className="flex gap-2 w-full sm:w-auto">
-                <Button variant="outline" onClick={() => setPreview(null)} className="w-full sm:w-auto">
-                  Tutup Preview
+                <Button variant="outline" onClick={() => setPreview(null)} className="w-full sm:w-auto cursor-pointer">
+                  Tutup
                 </Button>
                 <Button
                   onClick={() => postMutation.mutate()}
                   disabled={postMutation.isPending || shortages.length > 0}
-                  className="w-full sm:w-auto bg-green-700 hover:bg-green-800 text-white"
+                  className="w-full sm:w-auto bg-green-700 hover:bg-green-800 text-white cursor-pointer"
                 >
-                  {postMutation.isPending ? "Memposting Transaksi..." : "Konfirmasi & Potong Stok"}
+                  {postMutation.isPending ? "Menyimpan..." : "Simpan & Potong Stok"}
                 </Button>
               </div>
             </div>

@@ -9,6 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Search, Plus, Minus, Eye, Trash2, Coffee, ChefHat, LayoutGrid, PackageOpen, ShoppingBag, CalendarDays, PackagePlus, AlertTriangle } from "lucide-react"
 import { useAuthStore } from "@/stores/authStore"
 import { QuickRestockModal, type ShortageItem } from "./QuickRestockModal"
+import { toast } from "@/stores/toastStore"
 import type { Menu, SaldoBahanBaku, Recipe, BahanBaku } from "@/types/database"
 
 export function BarangKeluarPosGrid() {
@@ -93,6 +94,8 @@ export function BarangKeluarPosGrid() {
     for (const [menuId, qtyTerjual] of Object.entries(cart)) {
       const recipes = allRecipes.filter((r) => r.menu_id === menuId)
       for (const r of recipes) {
+        // Lewati bahan baku yang sudah dinonaktifkan (is_active = false)
+        if (!r.bahan_baku || r.bahan_baku.is_active === false) continue
         const totalReq = r.qty * qtyTerjual
         if (!consumptionMap[r.bahan_baku_id]) {
           consumptionMap[r.bahan_baku_id] = { qty: 0, bahan: r.bahan_baku }
@@ -240,6 +243,7 @@ export function BarangKeluarPosGrid() {
       queryClient.invalidateQueries({ queryKey: ["riwayat"] })
       queryClient.invalidateQueries({ queryKey: ["rekap-mutasi"] })
       queryClient.invalidateQueries({ queryKey: ["variance-details"] })
+      toast.success("Penjualan kasir berhasil disimpan & stok sudah dipotong.")
       setSuccess(true)
       setCart({})
       setPreview(null)
@@ -615,11 +619,11 @@ export function BarangKeluarPosGrid() {
               )}
               <Button
                 type="button"
-                className="w-full h-12 bg-green-600 hover:bg-green-700 text-white font-bold"
+                className="w-full h-12 bg-green-600 hover:bg-green-700 text-white font-bold cursor-pointer"
                 disabled={shortages.length > 0 || postMutation.isPending}
                 onClick={() => postMutation.mutate()}
               >
-                {postMutation.isPending ? "Memproses..." : "Konfirmasi & Post Transaksi"}
+                {postMutation.isPending ? "Menyimpan..." : "Simpan & Potong Stok"}
               </Button>
             </div>
           )}
@@ -634,9 +638,9 @@ export function BarangKeluarPosGrid() {
         onSuccess={handleAfterRestock}
       />
 
-      {/* Bar ringkas pesanan — mobile only */}
+      {/* Bar ringkas pesanan — mobile only (posisi bottom-16 di atas Bottom Navigation Bar) */}
       {cartItems.length > 0 && (
-        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t bg-card shadow-[0_-2px_10px_rgba(0,0,0,0.08)] px-3 py-2 flex items-center gap-3">
+        <div className="lg:hidden fixed bottom-16 inset-x-0 z-30 border-t bg-card shadow-[0_-2px_10px_rgba(0,0,0,0.08)] px-3 py-2 flex items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="text-[11px] text-muted-foreground">{totalItemCount} porsi</p>
             <p className="font-bold text-primary tabular-nums truncate">{formatRupiah(totalHarga)}</p>

@@ -13,15 +13,15 @@ import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { SearchableSelect } from "@/components/ui/searchable-select"
-import { Plus, Trash2, PackageMinus } from "lucide-react"
+import { Plus, Trash2, PackageMinus, Upload, LayoutGrid, ClipboardMinus } from "lucide-react"
 import type { BahanBaku, OutReason, SaldoBahanBaku } from "@/types/database"
 import { OUT_REASON_LABEL } from "@/types/database"
 import { BarangKeluarPenjualan } from "@/components/barang-keluar/BarangKeluarPenjualan"
 import { BarangKeluarPosGrid } from "@/components/barang-keluar/BarangKeluarPosGrid"
 import { PageHeader } from "@/components/common/PageHeader"
+import { toast } from "@/stores/toastStore"
 
-type Mode = "manual" | "penjualan"
-type SubMode = "import" | "grid"
+type TabMode = "import" | "grid" | "manual"
 
 const schema = z.object({
   tgl_transaksi: z.string().min(1),
@@ -40,8 +40,7 @@ const schema = z.object({
 type FormData = z.infer<typeof schema>
 
 export function BarangKeluarPage() {
-  const [mode, setMode] = useState<Mode>("manual")
-  const [subMode, setSubMode] = useState<SubMode>("grid")
+  const [tab, setTab] = useState<TabMode>("import")
   const [divFilter, setDivFilter] = useState<"all" | "bar" | "kitchen">("all")
   const { profile } = useAuthStore()
   const queryClient = useQueryClient()
@@ -178,6 +177,7 @@ export function BarangKeluarPage() {
       queryClient.invalidateQueries({ queryKey: ["riwayat"] })
       queryClient.invalidateQueries({ queryKey: ["rekap-mutasi"] })
       queryClient.invalidateQueries({ queryKey: ["variance-details"] })
+      toast.success("Barang keluar berhasil disimpan.")
       setSuccess(true)
       reset({ tgl_transaksi: today(), alasan_out: "WASTE", catatan: "", items: [{ bahan_baku_id: "", qty: 0 }] })
       setTimeout(() => setSuccess(false), 3000)
@@ -188,48 +188,51 @@ export function BarangKeluarPage() {
     <div className="space-y-6">
       <PageHeader
         icon={PackageMinus}
-        title="Barang Keluar (OUT)"
-        description="Catat pengurangan stok bahan baku"
+        title="Barang Keluar"
+        description="Potong stok dari penjualan POS atau catat bahan rusak / waste"
       />
 
-      {/* Mode selector */}
-      <div className="grid grid-cols-2 sm:flex gap-2">
+      {/* 3 Tab Sejajar (tidak lagi bersarang 3 tingkat) */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 lg:flex gap-2" role="tablist">
         <Button
-          variant={mode === "manual" ? "default" : "outline"}
-          className="h-11"
-          onClick={() => setMode("manual")}
+          type="button"
+          role="tab"
+          aria-selected={tab === "import"}
+          variant={tab === "import" ? "default" : "outline"}
+          className="h-11 gap-2 cursor-pointer"
+          onClick={() => setTab("import")}
         >
-          OUT Manual
+          <Upload className="h-4 w-4" aria-hidden="true" />
+          Import POS (File)
         </Button>
         <Button
-          variant={mode === "penjualan" ? "default" : "outline"}
-          className="h-11"
-          onClick={() => setMode("penjualan")}
+          type="button"
+          role="tab"
+          aria-selected={tab === "grid"}
+          variant={tab === "grid" ? "default" : "outline"}
+          className="h-11 gap-2 cursor-pointer"
+          onClick={() => setTab("grid")}
         >
-          Dari Penjualan
+          <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+          Kasir / POS Grid
+        </Button>
+        <Button
+          type="button"
+          role="tab"
+          aria-selected={tab === "manual"}
+          variant={tab === "manual" ? "default" : "outline"}
+          className="h-11 gap-2 cursor-pointer"
+          onClick={() => setTab("manual")}
+        >
+          <ClipboardMinus className="h-4 w-4" aria-hidden="true" />
+          Keluar Manual (Waste / Rusak)
         </Button>
       </div>
 
-      {mode === "penjualan" ? (
-        <>
-          <div className="grid grid-cols-2 sm:flex gap-2">
-            <Button
-              variant={subMode === "import" ? "default" : "outline"}
-              className="h-11"
-              onClick={() => setSubMode("import")}
-            >
-              Import POS (File)
-            </Button>
-            <Button
-              variant={subMode === "grid" ? "default" : "outline"}
-              className="h-11"
-              onClick={() => setSubMode("grid")}
-            >
-              POS Grid (Manual)
-            </Button>
-          </div>
-          {subMode === "grid" ? <BarangKeluarPosGrid /> : <BarangKeluarPenjualan />}
-        </>
+      {tab === "import" ? (
+        <BarangKeluarPenjualan />
+      ) : tab === "grid" ? (
+        <BarangKeluarPosGrid />
       ) : (
         <div className="max-w-2xl space-y-6">
           {success && (

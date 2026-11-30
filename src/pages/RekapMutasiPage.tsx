@@ -8,8 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { PageHeader } from "@/components/common/PageHeader"
+import { QueryErrorState } from "@/components/common/QueryErrorState"
 import * as XLSX from "xlsx-js-style"
-import { FileDown, Calendar } from "lucide-react"
+import { FileDown, Calendar, Search } from "lucide-react"
 import { today, daysAgo } from "@/lib/utils"
 
 interface CellMutasi {
@@ -22,6 +23,7 @@ interface RowMutasi {
   nama: string
   satuan: string
   division: string
+  jenis: "BAHAN_BAKU" | "BAHAN_PRODUKSI"
   saldoAwal: number
   saldoAkhir: number
   cells: Record<string, CellMutasi>
@@ -31,14 +33,16 @@ export function RekapMutasiPage() {
   const [dateFrom, setDateFrom] = useState(() => daysAgo(7))
   const [dateTo, setDateTo] = useState(today)
   const [division, setDivision] = useState("all")
+  const [jenis, setJenis] = useState<"all" | "BAHAN_PRODUKSI" | "BAHAN_BAKU">("all")
+  const [search, setSearch] = useState("")
 
-  const { data: rows, isLoading } = useQuery({
+  const { data: rows, isLoading, error: loadError, refetch } = useQuery({
     queryKey: ["rekap-mutasi", dateFrom, dateTo, division],
     enabled: Boolean(dateFrom && dateTo),
     queryFn: async (): Promise<RowMutasi[]> => {
       let bq = supabase
         .from("bahan_baku")
-        .select("id, nama, satuan, stok_awal, division")
+        .select("id, nama, satuan, stok_awal, division, jenis")
         .eq("is_active", true)
         .order("nama")
       if (division !== "all") bq = bq.eq("division", division)
@@ -62,6 +66,7 @@ export function RekapMutasiPage() {
         nama: b.nama,
         satuan: b.satuan ?? "",
         division: b.division ?? "bar",
+        jenis: (b.jenis === "BAHAN_PRODUKSI" ? "BAHAN_PRODUKSI" : "BAHAN_BAKU") as "BAHAN_BAKU" | "BAHAN_PRODUKSI",
         saldoAwal: Number(b.stok_awal ?? 0),
         saldoAkhir: 0,
         cells: {},
@@ -120,11 +125,21 @@ export function RekapMutasiPage() {
     if (el) setSpacerW(el.scrollWidth)
   }, [rows, dates, isLoading])
 
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    const list = rows ?? []
+    return list.filter((r) => {
+      if (jenis !== "all" && r.jenis !== jenis) return false
+      if (q && !r.nama.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [rows, search, jenis])
+
   const exportExcel = () => {
     const aoa: (string | number)[][] = []
 
-    // Row 1: NO, ITEM (PORSI), STOC, then date groups
-    const row1: (string | number)[] = ["NO", "ITEM (PORSI)", "STOC"]
+    // Row 1: NO, ITEM (PORSI), STOK AWAL, then date groups
+    const row1: (string | number)[] = ["NO", "ITEM (PORSI)", "STOK AWAL"]
     const row2: (string | number)[] = ["", "", ""]
     dates.forEach((d) => {
       row1.push(fmtDate(d), "", "")
@@ -133,7 +148,7 @@ export function RekapMutasiPage() {
     aoa.push(row1, row2)
 
     // Data rows
-    ;(rows ?? []).forEach((r, idx) => {
+    filteredRows.forEach((r, idx) => {
       let running = r.saldoAwal
       const dataRow: (string | number)[] = [idx + 1, r.nama, r.saldoAwal]
       dates.forEach((d) => {
@@ -150,14 +165,14 @@ export function RekapMutasiPage() {
     const merges: { s: { r: number; c: number }; e: { r: number; c: number } }[] = [
       { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } }, // NO
       { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } }, // ITEM (PORSI)
-      { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } }, // STOC
+      { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } }, // STOK AWAL
     ]
     dates.forEach((_, i) => {
       const start = 3 + i * 3
       merges.push({ s: { r: 0, c: start }, e: { r: 0, c: start + 2 } })
     })
     ws["!merges"] = merges
-    ws["!cols"] = [{ wch: 5 }, { wch: 30 }, { wch: 10 }, ...dates.flatMap(() => [{ wch: 8 }, { wch: 8 }, { wch: 10 }])]
+    ws["!cols"] = [{ wch: 5 }, { wch: 30 }, { wch: 12 }, ...dates.flatMap(() => [{ wch: 8 }, { wch: 8 }, { wch: 10 }])]
 
     const wb = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(wb, ws, "stok_opname")
@@ -168,8 +183,12 @@ export function RekapMutasiPage() {
     <div className="space-y-6">
       <PageHeader icon={Calendar} title="Rekap Mutasi Bahan" description="Matriks IN/OUT dan saldo bahan per tanggal" />
 
+      {loadError && (
+        <QueryErrorState title="Gagal memuat Rekap Mutasi" error={loadError} onRetry={() => refetch()} />
+      )}
+
       <Card>
-        <CardContent className="p-4 sm:p-5 flex flex-wrap gap-4 items-end">
+        <CardContent className="p-4 sm:p-5 flex flex-wrap gap-3 items-end">
           <div className="space-y-1.5">
             <Label className="text-xs">Dari</Label>
             <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="h-10" />
@@ -178,7 +197,7 @@ export function RekapMutasiPage() {
             <Label className="text-xs">Sampai</Label>
             <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="h-10" />
           </div>
-          <div className="space-y-1.5 w-40">
+          <div className="space-y-1.5 w-36">
             <Label className="text-xs">Divisi</Label>
             <Select value={division} onValueChange={setDivision}>
               <SelectTrigger className="h-10">
@@ -191,8 +210,34 @@ export function RekapMutasiPage() {
               </SelectContent>
             </Select>
           </div>
-          <Button onClick={exportExcel} className="ml-auto gap-2">
-            <FileDown className="h-4 w-4" /> Export Excel / CSV
+          <div className="space-y-1.5 w-48">
+            <Label className="text-xs">Kelompok Bahan</Label>
+            <Select value={jenis} onValueChange={(v) => setJenis(v as any)}>
+              <SelectTrigger className="h-10">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Semua Jenis</SelectItem>
+                <SelectItem value="BAHAN_PRODUKSI">Porsian / Siap Masak</SelectItem>
+                <SelectItem value="BAHAN_BAKU">Mentah &amp; Bumbu</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5 flex-1 min-w-[180px]">
+            <Label className="text-xs">Cari Bahan</Label>
+            <div className="relative">
+              <Search className="h-4 w-4 text-muted-foreground absolute left-3 top-3 pointer-events-none" aria-hidden="true" />
+              <Input
+                type="search"
+                placeholder="Cari nama bahan..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="h-10 pl-9"
+              />
+            </div>
+          </div>
+          <Button onClick={exportExcel} disabled={filteredRows.length === 0} className="ml-auto gap-2 h-10 cursor-pointer">
+            <FileDown className="h-4 w-4" aria-hidden="true" /> Export Excel (.xlsx)
           </Button>
         </CardContent>
       </Card>
@@ -216,8 +261,8 @@ export function RekapMutasiPage() {
               <thead>
                 <tr className="border-b bg-muted/50">
                   <th rowSpan={2} className="p-3 text-center font-medium border-r">NO</th>
-                  <th rowSpan={2} className="p-3 text-left font-medium border-r">ITEM (PORSI)</th>
-                  <th rowSpan={2} className="p-3 text-center font-medium border-r">STOC</th>
+                  <th rowSpan={2} className="p-3 text-left font-medium border-r">ITEM</th>
+                  <th rowSpan={2} className="p-3 text-center font-medium border-r whitespace-nowrap">Stok Awal</th>
                   {dates.map((d) => (
                     <th key={d} colSpan={3} className="p-2 text-center font-medium border-r">
                       {fmtDate(d)}
@@ -227,9 +272,9 @@ export function RekapMutasiPage() {
                 <tr className="border-b bg-muted/50">
                   {dates.map((d) => (
                     <Fragment key={d}>
-                      <th className="p-2 text-center text-[10px] font-medium uppercase text-muted-foreground">IN</th>
-                      <th className="p-2 text-center text-[10px] font-medium uppercase text-muted-foreground">OUT</th>
-                      <th className="p-2 text-center text-[10px] font-medium uppercase text-muted-foreground border-r">Balance</th>
+                      <th className="p-2 text-center text-[10px] font-medium uppercase text-muted-foreground">Masuk</th>
+                      <th className="p-2 text-center text-[10px] font-medium uppercase text-muted-foreground">Keluar</th>
+                      <th className="p-2 text-center text-[10px] font-medium uppercase text-muted-foreground border-r">Saldo</th>
                     </Fragment>
                   ))}
                 </tr>
@@ -241,14 +286,14 @@ export function RekapMutasiPage() {
                       Memuat data...
                     </td>
                   </tr>
-                ) : !rows?.length ? (
+                ) : !filteredRows.length ? (
                   <tr>
                     <td colSpan={3 + dates.length * 3} className="text-center py-8 text-muted-foreground">
                       Tidak ada bahan baku pada filter ini.
                     </td>
                   </tr>
                 ) : (
-                  rows.map((r, idx) => {
+                  filteredRows.map((r, idx) => {
                     let running = r.saldoAwal
                     return (
                       <tr key={r.id} className="border-b hover:bg-muted/30">
@@ -275,7 +320,13 @@ export function RekapMutasiPage() {
                               <td className="p-2 text-center tabular-nums text-rose-600">
                                 {out > 0 ? `-${fmt(out)}` : "-"}
                               </td>
-                              <td className="p-2 text-center tabular-nums font-semibold border-r">{fmt(running)}</td>
+                              <td
+                                className={`p-2 text-center tabular-nums font-semibold border-r ${
+                                  running < 0 ? "text-rose-700 bg-rose-50" : ""
+                                }`}
+                              >
+                                {fmt(running)}
+                              </td>
                             </Fragment>
                           )
                         })}
@@ -291,10 +342,10 @@ export function RekapMutasiPage() {
 
       <div className="lg:hidden space-y-3">
         {isLoading && <p className="text-sm text-muted-foreground p-4">Memuat data...</p>}
-        {!isLoading && !rows?.length && (
+        {!isLoading && !filteredRows.length && (
           <p className="text-sm text-muted-foreground p-4">Tidak ada bahan baku pada filter ini.</p>
         )}
-        {rows?.map((r, idx) => {
+        {filteredRows.map((r, idx) => {
           let running = r.saldoAwal
           return (
             <Card key={r.id}>
@@ -309,7 +360,7 @@ export function RekapMutasiPage() {
                   </Badge>
                 </div>
                 <div className="text-sm text-muted-foreground">
-                  STOC: <b className="text-foreground">{fmt(r.saldoAwal)}</b> {r.satuan}
+                  Stok Awal: <b className="text-foreground">{fmt(r.saldoAwal)}</b> {r.satuan}
                 </div>
                 <div className="space-y-1.5">
                   {dates.map((d) => {

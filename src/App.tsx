@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query"
 import { queryClient } from "@/lib/queryClient"
 import { AuthProvider } from "@/providers/AuthProvider"
 import { ErrorBoundary } from "@/components/common/ErrorBoundary"
+import { ToastViewport } from "@/components/common/ToastViewport"
 import { PrivateRoute, AdminRoute } from "@/components/auth/PrivateRoute"
 import { AppLayout } from "@/components/layout/AppLayout"
 import { LoginPage } from "@/pages/LoginPage"
@@ -17,6 +18,7 @@ import { RecipePage } from "@/pages/RecipePage"
 import { RiwayatPage } from "@/pages/RiwayatPage"
 import { RekapMutasiPage } from "@/pages/RekapMutasiPage"
 import { VariancePage } from "@/pages/VariancePage"
+import { BackupDatabasePage } from "@/pages/BackupDatabasePage"
 
 export default function App() {
   return (
@@ -45,6 +47,7 @@ export default function App() {
                     <Route path="recipe" element={<RecipePage />} />
                     <Route path="rekap-mutasi" element={<RekapMutasiPage />} />
                     <Route path="variance" element={<VariancePage />} />
+                    <Route path="backup" element={<BackupDatabasePage />} />
                   </Route>
                 </Route>
               </Route>
@@ -53,6 +56,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </BrowserRouter>
+          <ToastViewport />
         </AuthProvider>
       </QueryClientProvider>
     </ErrorBoundary>

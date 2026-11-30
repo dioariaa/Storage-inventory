@@ -11,6 +11,9 @@ import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { SearchableSelect } from "@/components/ui/searchable-select"
 import { PageHeader } from "@/components/common/PageHeader"
+import { QueryErrorState } from "@/components/common/QueryErrorState"
+import { ConfirmDialog } from "@/components/common/ConfirmDialog"
+import { toast } from "@/stores/toastStore"
 
 interface Bahan {
   id: string
@@ -56,8 +59,9 @@ export function BomPage() {
   const [namaHasilBaru, setNamaHasilBaru] = useState("")
   const [divisionBaru, setDivisionBaru] = useState<"kitchen" | "bar">("kitchen")
   const [details, setDetails] = useState<FormDetail[]>([])
+  const [deleteTarget, setDeleteTarget] = useState<Batch | null>(null)
 
-  const { data, isLoading, error: loadError } = useQuery({
+  const { data, isLoading, error: loadError, refetch } = useQuery({
     queryKey: ["bom-admin"],
     queryFn: async () => {
       const [b, bh] = await Promise.all([
@@ -269,6 +273,7 @@ export function BomPage() {
         queryClient.invalidateQueries({ queryKey: ["bahan-baku-aktif-full"] })
         queryClient.invalidateQueries({ queryKey: ["saldo-bahan-baku"] })
       }
+      toast.success(editingId ? "Resep BOM berhasil diperbarui." : "Resep BOM baru berhasil disimpan.")
       reset()
     },
   })
@@ -282,13 +287,13 @@ export function BomPage() {
       queryClient.invalidateQueries({ queryKey: ["bom-admin"] })
       queryClient.invalidateQueries({ queryKey: ["produksi-master"] })
       if (editingId) reset()
+      setDeleteTarget(null)
+      toast.success("Resep BOM dihapus.")
     },
   })
 
   const handleHapus = (b: Batch) => {
-    const nama = data?.bahan.get(b.bahan_hasil_id)?.nama ?? "BOM ini"
-    if (!confirm(`Hapus BOM untuk "${nama}"? Riwayat Input Masak yang sudah dicatat tidak akan terhapus.`)) return
-    hapus.mutate(b.id)
+    setDeleteTarget(b)
   }
 
   const errorMessage = loadError
@@ -312,9 +317,12 @@ export function BomPage() {
         description="Tandai Bahan Utama (barang besar) agar bumbu & pendukung otomatis mengikuti skala saat Input Masak."
       />
 
-      {errorMessage && (
-        <div className="flex items-start gap-2 bg-destructive/10 text-destructive rounded-lg p-4 text-sm">
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" /> <span>{errorMessage}</span>
+      {loadError && (
+        <QueryErrorState title="Gagal memuat daftar Resep Masak (BOM)" error={loadError} onRetry={() => refetch()} />
+      )}
+      {!loadError && errorMessage && (
+        <div role="alert" className="flex items-start gap-2 bg-destructive/10 text-destructive rounded-lg p-4 text-sm">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" /> <span>{errorMessage}</span>
         </div>
       )}
 
@@ -607,6 +615,20 @@ export function BomPage() {
           })
         )}
       </div>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        title="Hapus Resep Masak (BOM)?"
+        description={
+          deleteTarget
+            ? `Hapus resep untuk "${data?.bahan.get(deleteTarget.bahan_hasil_id)?.nama ?? "BOM ini"}"? Riwayat Input Masak yang sudah dicatat tidak akan terhapus.`
+            : ""
+        }
+        confirmLabel="Ya, Hapus BOM"
+        loading={hapus.isPending}
+        onConfirm={() => deleteTarget && hapus.mutate(deleteTarget.id)}
+      />
     </div>
   )
 }

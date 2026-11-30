@@ -2,7 +2,27 @@ import * as XLSX from "xlsx-js-style"
 import { toISO, findBahanMatch } from "@/lib/varianceCheck"
 import type { BahanBaku } from "@/types/database"
 
-export type PoDivision = "bar" | "kitchen" | "non_inventory"
+export type PoDivision = "bar" | "kitchen" | "staff_meal" | "operasional"
+
+export type PoCategoryCode = "BAR" | "KITCHEN" | "STAFF_MEAL" | "OPERASIONAL"
+
+export const PO_CATEGORY_LABEL: Record<PoCategoryCode, string> = {
+  BAR: "BAR",
+  KITCHEN: "KITCHEN",
+  STAFF_MEAL: "STAFF MEAL",
+  OPERASIONAL: "OPERASIONAL",
+}
+
+export function isInventoryPoCategory(poTo: PoCategoryCode): boolean {
+  return poTo === "BAR" || poTo === "KITCHEN"
+}
+
+export function poDivisionToCode(div: PoDivision): PoCategoryCode {
+  if (div === "bar") return "BAR"
+  if (div === "kitchen") return "KITCHEN"
+  if (div === "staff_meal") return "STAFF_MEAL"
+  return "OPERASIONAL"
+}
 
 export interface ParsedPoRow {
   rowKey: string
@@ -47,7 +67,8 @@ function classifyPoTo(raw: string): PoDivision {
   const up = raw.trim().toUpperCase()
   if (up === "BAR" || up.includes("BAR")) return "bar"
   if (up === "KITCHEN" || up.includes("KITCHEN") || up.includes("DAPUR")) return "kitchen"
-  return "non_inventory"
+  if (up.includes("STAFF") || up.includes("MEAL") || up.includes("KARYAWAN")) return "staff_meal"
+  return "operasional"
 }
 
 export function parsePoExcelRows(rows: unknown[][]): PoParseResult {
@@ -191,7 +212,7 @@ const PO_NAME_CLEANUPS: [RegExp, string][] = [
 ]
 
 export function matchPoItemToBahan(rawNama: string, division: PoDivision, allBahan: BahanBaku[]): BahanBaku | undefined {
-  if (division === "non_inventory") return undefined
+  if (division !== "bar" && division !== "kitchen") return undefined
   const pool = allBahan.filter((b) => b.division === division && b.is_active)
 
   let cleaned = rawNama

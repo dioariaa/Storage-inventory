@@ -14,12 +14,14 @@ import {
   X,
   Calendar,
   Scale,
+  Database,
 } from "lucide-react"
 import { useState } from "react"
 import { useAuthStore } from "@/stores/authStore"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { TambahMenuWizardModal } from "@/components/menu/TambahMenuWizardModal"
+import { ConfirmDialog } from "@/components/common/ConfirmDialog"
 
 const navGroups = [
   {
@@ -49,6 +51,7 @@ const navGroups = [
     items: [
       { to: "/rekap-mutasi", icon: Calendar, label: "Rekap Mutasi", adminOnly: true },
       { to: "/variance", icon: Scale, label: "Cek Variance", adminOnly: true },
+      { to: "/backup", icon: Database, label: "Backup & Data", adminOnly: true },
     ],
   },
 ]
@@ -63,8 +66,10 @@ export function Sidebar({ open, onClose }: SidebarProps = {}) {
   const navigate = useNavigate()
   const [collapsed, setCollapsed] = useState(false)
   const [wizardOpen, setWizardOpen] = useState(false)
+  const [logoutOpen, setLogoutOpen] = useState(false)
 
   const handleSignOut = async () => {
+    setLogoutOpen(false)
     await signOut()
     navigate("/login")
   }
@@ -157,18 +162,18 @@ export function Sidebar({ open, onClose }: SidebarProps = {}) {
         ))}
       </nav>
 
-      {/* Quick Action Wizard (Admin Only) */}
+      {/* Quick Action Wizard (Admin Only — subtle supaya tidak mendominasi menu harian) */}
       {profile?.role === "admin" && (
         <div className="px-2 pb-3">
           <Button
-            variant="default"
+            variant="outline"
             size={collapsed ? "icon" : "sm"}
-            className="w-full justify-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white shadow-sm"
+            className="w-full justify-center gap-1.5 text-foreground hover:bg-accent cursor-pointer"
             onClick={() => setWizardOpen(true)}
             title="Tambah Menu & Resep Terpadu"
           >
-            <Sparkles className="h-4 w-4 shrink-0" />
-            {!collapsed && <span className="text-xs font-semibold">+ Menu & Resep</span>}
+            <Sparkles className="h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+            {!collapsed && <span className="text-xs font-semibold">+ Menu &amp; Resep</span>}
           </Button>
         </div>
       )}
@@ -184,16 +189,24 @@ export function Sidebar({ open, onClose }: SidebarProps = {}) {
         <Button
           variant="ghost"
           size={collapsed ? "icon" : "sm"}
-          className="w-full text-muted-foreground hover:text-destructive"
-          onClick={handleSignOut}
+          className="w-full text-muted-foreground hover:text-destructive cursor-pointer"
+          onClick={() => setLogoutOpen(true)}
         >
-          <LogOut className="h-4 w-4 shrink-0" />
+          <LogOut className="h-4 w-4 shrink-0" aria-hidden="true" />
           {!collapsed && <span className="ml-2">Keluar</span>}
         </Button>
       </div>
 
         {/* Modal Wizard Menu & Resep */}
         <TambahMenuWizardModal open={wizardOpen} onOpenChange={setWizardOpen} />
+        <ConfirmDialog
+          open={logoutOpen}
+          onOpenChange={setLogoutOpen}
+          title="Keluar dari Akun?"
+          description="Anda akan keluar dari Inventori Berlaris dan perlu masuk kembali dengan email & password."
+          confirmLabel="Ya, Keluar"
+          onConfirm={handleSignOut}
+        />
       </aside>
     </>
   )

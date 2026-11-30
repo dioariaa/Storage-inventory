@@ -18,6 +18,9 @@ import { formatRupiah, getErrorMessage } from "@/lib/utils"
 import type { Menu } from "@/types/database"
 import { TambahMenuWizardModal } from "@/components/menu/TambahMenuWizardModal"
 import { PageHeader } from "@/components/common/PageHeader"
+import { QueryErrorState } from "@/components/common/QueryErrorState"
+import { ConfirmDialog } from "@/components/common/ConfirmDialog"
+import { toast } from "@/stores/toastStore"
 
 const schema = z.object({
   nama: z.string().min(1, "Nama wajib diisi"),
@@ -34,12 +37,13 @@ export function MenuPage() {
   const [open, setOpen] = useState(false)
   const [wizardOpen, setWizardOpen] = useState(false)
   const [editItem, setEditItem] = useState<Menu | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Menu | null>(null)
   const [search, setSearch] = useState("")
   const [filterKategori, setFilterKategori] = useState("all")
   const [filterDivision, setFilterDivision] = useState("all")
   const [filterStatus, setFilterStatus] = useState("all")
 
-  const { data: menuList, isLoading } = useQuery({
+  const { data: menuList, isLoading, error: loadError, refetch } = useQuery({
     queryKey: ["menu-list-all"],
     queryFn: async () => {
       const { data, error } = await supabase.from("menu").select("*").order("nama")
@@ -110,6 +114,7 @@ export function MenuPage() {
       queryClient.invalidateQueries({ queryKey: ["menu-list-all"] })
       queryClient.invalidateQueries({ queryKey: ["menu-list-aktif"] })
       queryClient.invalidateQueries({ queryKey: ["recipe-count-per-menu"] })
+      toast.success(editItem ? "Menu berhasil diperbarui." : "Menu baru ditambahkan.")
       setOpen(false)
     },
   })
@@ -123,15 +128,17 @@ export function MenuPage() {
       queryClient.invalidateQueries({ queryKey: ["menu-list-all"] })
       queryClient.invalidateQueries({ queryKey: ["menu-list-aktif"] })
       queryClient.invalidateQueries({ queryKey: ["recipe-count-per-menu"] })
+      setDeleteTarget(null)
+      toast.success("Menu berhasil dihapus.")
     },
     onError: (err) => {
-      alert("Gagal menghapus menu: " + getErrorMessage(err))
+      setDeleteTarget(null)
+      toast.error("Gagal menghapus menu: " + getErrorMessage(err))
     },
   })
 
   const handleDelete = (item: Menu) => {
-    if (!confirm(`Hapus menu "${item.nama}"? Akan gagal jika masih ada resep atau riwayat penjualan.`)) return
-    deleteMutation.mutate(item.id)
+    setDeleteTarget(item)
   }
 
   // Unique categories
@@ -177,14 +184,17 @@ export function MenuPage() {
         )}
       </PageHeader>
 
+      {loadError && (
+        <QueryErrorState title="Gagal memuat daftar Menu" error={loadError} onRetry={() => refetch()} />
+      )}
+
       {duplicateCount > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 flex items-start gap-3">
-          <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+          <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
           <div>
-            <p className="text-sm font-semibold text-amber-800">Duplikasi Data Terdeteksi</p>
+            <p className="text-sm font-semibold text-amber-800">Duplikasi Nama Menu Terdeteksi</p>
             <p className="text-xs text-amber-700 mt-0.5">
-              Terdapat {duplicateCount} nama menu yang muncul lebih dari 1 kali di database (case-sensitive).
-              Disarankan merge via SQL editor Supabase.
+              Terdapat {duplicateCount} nama menu yang tercatat lebih dari 1 kali. Nonaktifkan salah satu menu duplikat agar tidak membingungkan di kasir/POS.
             </p>
           </div>
         </div>
@@ -514,6 +524,20 @@ export function MenuPage() {
       </Dialog>
 
       <TambahMenuWizardModal open={wizardOpen} onOpenChange={setWizardOpen} />
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        title="Hapus Menu?"
+        description={
+          deleteTarget
+            ? `Hapus menu "${deleteTarget.nama}"? Menu yang sudah memiliki riwayat penjualan tidak dapat dihapus — gunakan status Nonaktif sebagai gantinya.`
+            : ""
+        }
+        confirmLabel="Ya, Hapus Menu"
+        loading={deleteMutation.isPending}
+        onConfirm={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+      />
     </div>
   )
 }

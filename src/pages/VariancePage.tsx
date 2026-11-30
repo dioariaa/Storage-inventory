@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { PageHeader } from "@/components/common/PageHeader"
+import { QueryErrorState } from "@/components/common/QueryErrorState"
 import {
   Scale,
   Upload,
@@ -16,6 +17,7 @@ import {
   TrendingUp,
   CircleAlert,
   ChevronDown,
+  AlertTriangle,
 } from "lucide-react"
 import * as XLSX from "xlsx-js-style"
 import {
@@ -28,7 +30,8 @@ import {
   type SysItem,
   type VarianceCalc,
 } from "@/lib/varianceCheck"
-import type { BahanBaku } from "@/types/database"
+import { TRANSACTION_SOURCE_LABEL, OUT_REASON_LABEL, type BahanBaku, type TransactionSource, type OutReason } from "@/types/database"
+import { cn } from "@/lib/utils"
 
 interface Ev {
   jenis: string
@@ -59,9 +62,12 @@ export function VariancePage() {
   const [dateGroups, setDateGroups] = useState<DateGroup[]>([])
   const [fileRows, setFileRows] = useState<FileRow[]>([])
   const [checkDate, setCheckDate] = useState("")
+  const [statusFilter, setStatusFilter] = useState<"all" | "diff" | "kurang" | "lebih" | "ok" | "unknown">("all")
+  const [jenisFilter, setJenisFilter] = useState<"all" | "BAHAN_PRODUKSI" | "BAHAN_BAKU">("all")
+  const [uploadError, setUploadError] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
 
-  const { data: bahanList } = useQuery({
+  const { data: bahanList, error: errBahan, refetch: refetchBahan } = useQuery({
     queryKey: ["bahan-baku-aktif-full"],
     queryFn: async () => {
       const { data, error } = await supabase.from("bahan_baku").select("*").eq("is_active", true).order("nama")
@@ -70,7 +76,7 @@ export function VariancePage() {
     },
   })
 
-  const { data: details } = useQuery({
+  const { data: details, error: errDetails, refetch: refetchDetails } = useQuery({
     queryKey: ["variance-details"],
     queryFn: () =>
       fetchAllRows<any>((from, to) =>
@@ -87,16 +93,19 @@ export function VariancePage() {
     const file = e.target.files?.[0]
     e.target.value = ""
     if (!file) return
+    setUploadError(null)
     setFileName(file.name)
     const res = await readUploadFile(file)
     if (res.error) {
-      alert(res.error)
+      setUploadError(res.error)
       return
     }
     setDetectedFormat(res.format)
     setDateGroups(res.groups)
     setFileRows(res.rows)
     setCheckDate(res.groups[res.groups.length - 1].date)
+    setStatusFilter("all")
+    setJenisFilter("all")
     setExpanded(new Set())
   }
 
@@ -166,6 +175,15 @@ export function VariancePage() {
     rows.forEach((r) => c[r.status]++)
     return c
   }, [rows])
+
+  const filteredRows = useMemo(() => {
+    return rows.filter((r) => {
+      if (jenisFilter !== "all" && r.bahan?.jenis !== jenisFilter) return false
+      if (statusFilter === "all") return true
+      if (statusFilter === "diff") return r.status === "kurang" || r.status === "lebih"
+      return r.status === statusFilter
+    })
+  }, [rows, statusFilter, jenisFilter])
 
   const toggle = (idx: number) => {
     setExpanded((prev) => {
@@ -361,9 +379,27 @@ export function VariancePage() {
     <div className="space-y-6">
       <PageHeader
         icon={Scale}
-        title="Cek Variance"
-        description="Bandingkan arus & saldo manual (file opname) vs sistem, per tanggal sesuai rentang file"
+        title="Cek Selisih Stok (Variance)"
+        description="Bandingkan arus & saldo fisik (file opname) vs sistem per tanggal"
       />
+
+      {(errBahan || errDetails) && (
+        <QueryErrorState
+          title="Gagal memuat data stok sistem"
+          error={errBahan || errDetails}
+          onRetry={() => {
+            refetchBahan()
+            refetchDetails()
+          }}
+        />
+      )}
+
+      {uploadError && (
+        <div role="alert" className="bg-destructive/10 text-destructive rounded-lg p-3.5 text-sm flex items-start gap-2">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{uploadError}</span>
+        </div>
+      )}
 
       <Card>
         <CardContent className="p-4 sm:p-5 space-y-4">
@@ -402,6 +438,25 @@ export function VariancePage() {
                   </SelectContent>
                 </Select>
               </div>
+              <div className="space-y-1.5 w-48">
+                <Label className="text-xs">Kelompok Bahan</Label>
+                <Select
+                  value={jenisFilter}
+                  onValueChange={(v) => {
+                    setJenisFilter(v as any)
+                    setExpanded(new Set())
+                  }}
+                >
+                  <SelectTrigger className="h-10">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Semua Jenis</SelectItem>
+                    <SelectItem value="BAHAN_PRODUKSI">Porsian / Siap Masak</SelectItem>
+                    <SelectItem value="BAHAN_BAKU">Mentah &amp; Bumbu</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <div className="text-xs text-muted-foreground pb-2">
                 Rentang cek:{" "}
                 {dateGroups.length > 0
@@ -418,28 +473,111 @@ export function VariancePage() {
           </p>
 
           {rows.length > 0 && (
-            <div className="flex flex-wrap gap-2 text-xs">
-              <Badge variant="outline" className="gap-1">
-                <CheckCircle2 className="h-3 w-3 text-emerald-600" /> OK: {counts.ok}
-              </Badge>
-              <Badge variant="outline" className="gap-1">
-                <TrendingUp className="h-3 w-3 text-sky-600" /> Lebih: {counts.lebih}
-              </Badge>
-              <Badge variant="outline" className="gap-1">
-                <TrendingDown className="h-3 w-3 text-rose-600" /> Kurang: {counts.kurang}
-              </Badge>
-              {counts.unknown > 0 && (
-                <Badge variant="outline" className="gap-1">
-                  <CircleAlert className="h-3 w-3" /> Tidak dikenali: {counts.unknown}
-                </Badge>
-              )}
+            <div className="flex flex-wrap gap-2 text-xs" role="group" aria-label="Filter status selisih">
+              {(
+                [
+                  { key: "all", label: `Semua (${rows.length})`, icon: null },
+                  { key: "diff", label: `Hanya Selisih (${counts.kurang + counts.lebih})`, icon: AlertTriangle, color: "text-amber-600" },
+                  { key: "kurang", label: `Kurang (${counts.kurang})`, icon: TrendingDown, color: "text-rose-600" },
+                  { key: "lebih", label: `Lebih (${counts.lebih})`, icon: TrendingUp, color: "text-sky-600" },
+                  { key: "ok", label: `Cocok / OK (${counts.ok})`, icon: CheckCircle2, color: "text-emerald-600" },
+                  ...(counts.unknown > 0
+                    ? [{ key: "unknown" as const, label: `Tidak dikenali (${counts.unknown})`, icon: CircleAlert, color: "text-slate-600" }]
+                    : []),
+                ] as const
+              ).map((chip) => {
+                const IconComp = chip.icon
+                return (
+                  <button
+                    key={chip.key}
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter(chip.key)
+                      setExpanded(new Set())
+                    }}
+                    className={cn(
+                      "h-8 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer",
+                      statusFilter === chip.key
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-white text-foreground border-border hover:bg-muted"
+                    )}
+                  >
+                    {IconComp && (
+                      <IconComp
+                        className={cn("h-3.5 w-3.5", statusFilter === chip.key ? "text-primary-foreground" : chip.color)}
+                        aria-hidden="true"
+                      />
+                    )}
+                    {chip.label}
+                  </button>
+                )
+              })}
             </div>
           )}
         </CardContent>
       </Card>
 
       {rows.length > 0 && (
-        <Card>
+        <>
+        {/* Mobile Card View (< lg) */}
+        <div className="lg:hidden space-y-2.5">
+          {filteredRows.length === 0 ? (
+            <Card>
+              <CardContent className="py-8 text-center text-sm text-muted-foreground">
+                Tidak ada item pada filter status ini.
+              </CardContent>
+            </Card>
+          ) : (
+            filteredRows.map((r, idx) => (
+              <Card key={idx}>
+                <CardContent className="p-3.5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-sm leading-snug">{r.bahan?.nama ?? r.fileRow.nama}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {r.bahan ? `${r.bahan.division === "kitchen" ? "Kitchen" : "Bar"} · ${r.bahan.satuan}` : "Tidak cocok dengan master"}
+                      </p>
+                    </div>
+                    {statusBadge(r)}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 rounded-md bg-muted/40 p-2 text-xs tabular-nums">
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Fisik</p>
+                      <p className="font-semibold">{fmt(r.calc.manualBal)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-muted-foreground">Sistem</p>
+                      <p className="font-semibold">{fmt(r.calc.sistemBal)}</p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[10px] text-muted-foreground">Selisih</p>
+                      <p
+                        className={cn(
+                          "font-bold",
+                          r.calc.variance === 0
+                            ? "text-emerald-600"
+                            : r.calc.variance > 0
+                              ? "text-sky-600"
+                              : "text-rose-600"
+                        )}
+                      >
+                        {r.calc.variance > 0 ? `+${fmt(r.calc.variance)}` : fmt(r.calc.variance)}
+                      </p>
+                    </div>
+                  </div>
+                  {r.calc.firstDiv && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Mulai selisih: <b className="text-foreground">{fmtDate(r.calc.firstDiv)}</b>
+                    </p>
+                  )}
+                </CardContent>
+              </Card>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <Card className="hidden lg:block">
           <CardContent className="p-0">
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -449,15 +587,21 @@ export function VariancePage() {
                     <th className="p-3 text-center font-medium">NO</th>
                     <th className="p-3 text-left font-medium">ITEM</th>
                     <th className="p-3 text-center font-medium">SATUAN</th>
-                    <th className="p-3 text-center font-medium">SALDO MANUAL</th>
+                    <th className="p-3 text-center font-medium">SALDO FISIK</th>
                     <th className="p-3 text-center font-medium">SALDO SISTEM</th>
-                    <th className="p-3 text-center font-medium">VARIANCE</th>
+                    <th className="p-3 text-center font-medium">SELISIH</th>
                     <th className="p-3 text-center font-medium">TGL AWAL SELISIH</th>
                     <th className="p-3 text-center font-medium">STATUS</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r, idx) => {
+                  {filteredRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-10 text-center text-muted-foreground">
+                        Tidak ada item pada filter status ini.
+                      </td>
+                    </tr>
+                  ) : filteredRows.map((r, idx) => {
                     const open = expanded.has(idx) && !!r.bahan
                     return (
                       <Fragment key={idx}>
@@ -628,8 +772,9 @@ export function VariancePage() {
                                     <ul className="list-disc list-inside text-muted-foreground">
                                       {(r.events.get(r.calc.firstDiv) ?? []).map((e, i) => (
                                         <li key={i}>
-                                          {e.jenis} {fmt(e.qty)} ({e.sumber}
-                                          {e.alasan_out ? `, ${e.alasan_out}` : ""})
+                                          {e.jenis === "IN" ? "Masuk" : "Keluar"} {fmt(e.qty)} (
+                                          {TRANSACTION_SOURCE_LABEL[e.sumber as TransactionSource] ?? e.sumber}
+                                          {e.alasan_out ? `, ${OUT_REASON_LABEL[e.alasan_out as OutReason] ?? e.alasan_out}` : ""})
                                         </li>
                                       ))}
                                     </ul>
@@ -650,7 +795,7 @@ export function VariancePage() {
                                         {fmt(target)}):{" "}
                                         {cands
                                           .slice(0, 6)
-                                          .map((e) => `${e.jenis} ${fmt(e.qty)} @ ${fmtDate(e.date)} (${e.sumber})`)
+                                          .map((e) => `${e.jenis === "IN" ? "Masuk" : "Keluar"} ${fmt(e.qty)} @ ${fmtDate(e.date)} (${TRANSACTION_SOURCE_LABEL[e.sumber as TransactionSource] ?? e.sumber})`)
                                           .join("; ")}
                                       </p>
                                     )
@@ -668,6 +813,7 @@ export function VariancePage() {
             </div>
           </CardContent>
         </Card>
+        </>
       )}
     </div>
   )
