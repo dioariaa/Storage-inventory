@@ -24,8 +24,14 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCcw,
+  TrendingUp,
 } from "lucide-react"
-import { cn, formatNumber, getErrorMessage } from "@/lib/utils"
+import { cn, formatNumber, formatRupiah, getErrorMessage } from "@/lib/utils"
+import {
+  fetchAllBelanjaHistory,
+  buildPriceTrends,
+  buildLatestBahanUnitCostMap,
+} from "@/lib/priceTracker"
 import type { Menu, BahanBaku, Recipe } from "@/types/database"
 import { TambahMenuWizardModal } from "@/components/menu/TambahMenuWizardModal"
 import { PageHeader } from "@/components/common/PageHeader"
@@ -118,6 +124,13 @@ export function RecipePage() {
     refetchOnMount: true,
   })
 
+  const { data: belanjaHistoryRes } = useQuery({
+    queryKey: ["belanja-harian-all-history"],
+    queryFn: fetchAllBelanjaHistory,
+    staleTime: 60_000,
+    retry: false,
+  })
+
   const isLoading = loadingMenus || loadingRecipes
   const loadError = menuError || recipeError
 
@@ -126,6 +139,12 @@ export function RecipePage() {
     () => new Map((bahanList ?? []).map((b) => [b.id, b])),
     [bahanList]
   )
+
+  const bahanCostMap = useMemo(() => {
+    if (!belanjaHistoryRes?.rows?.length) return new Map()
+    const trends = buildPriceTrends(belanjaHistoryRes.rows, activeBahanMap)
+    return buildLatestBahanUnitCostMap(trends)
+  }, [belanjaHistoryRes, activeBahanMap])
 
   const recipesByMenuId = useMemo(() => {
     const map = new Map<string, RecipeWithBahan[]>()
@@ -728,6 +747,48 @@ export function RecipePage() {
                       )}
                     </div>
                   )}
+
+                  {/* Estimasi Modal / HPP Bahan dari Riwayat Belanja */}
+                  {!isMissing && (() => {
+                    const activeItems = items.filter((r) => r.bahan_baku?.is_active !== false)
+                    let totalCost = 0
+                    let pricedCount = 0
+                    let hasSpikingIngredient = false
+                    for (const r of activeItems) {
+                      const info = bahanCostMap.get(r.bahan_baku_id)
+                      if (info && info.costPerStockUnit > 0) {
+                        totalCost += Number(r.qty) * info.costPerStockUnit
+                        pricedCount++
+                        if (info.diffPercent !== null && info.diffPercent >= 10) {
+                          hasSpikingIngredient = true
+                        }
+                      }
+                    }
+                    if (pricedCount === 0) return null
+                    return (
+                      <div className="rounded-md bg-slate-50 border border-slate-200/80 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-muted-foreground">Est. HPP Bahan:</span>
+                          {hasSpikingIngredient && (
+                            <Badge
+                              variant="outline"
+                              className="text-[9px] h-4 px-1 bg-rose-50 text-rose-800 border-rose-200 gap-0.5 shrink-0"
+                            >
+                              <TrendingUp className="h-2.5 w-2.5" /> Naik
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <span className="font-bold text-foreground">{formatRupiah(Math.round(totalCost))}</span>
+                          {pricedCount < activeItems.length && (
+                            <span className="text-[10px] text-muted-foreground ml-1">
+                              ({pricedCount}/{activeItems.length} bahan)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })()}
                 </div>
 
                 {/* Card Footer CTA */}

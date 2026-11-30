@@ -2,7 +2,14 @@ import { useState, useRef, useMemo } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { supabase } from "@/lib/supabase"
 import { useAuthStore } from "@/stores/authStore"
-import { today, formatNumber, formatRupiah, getErrorMessage, cn } from "@/lib/utils"
+import { today, formatDate, formatNumber, formatRupiah, getErrorMessage, cn } from "@/lib/utils"
+import {
+  fetchAllBelanjaHistory,
+  buildPriceTrends,
+  buildTrendLookup,
+  compareDraftRowPrice,
+  formatPercentDelta,
+} from "@/lib/priceTracker"
 import {
   readPoUploadFile,
   matchPoItemToBahan,
@@ -126,6 +133,38 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
     for (const b of bahanList ?? []) m.set(b.id, b)
     return m
   }, [bahanList])
+
+  const { data: belanjaHistoryRes } = useQuery({
+    queryKey: ["belanja-harian-all-history"],
+    queryFn: fetchAllBelanjaHistory,
+    staleTime: 60_000,
+  })
+
+  const priceTrendLookup = useMemo(() => {
+    const trends = buildPriceTrends(belanjaHistoryRes?.rows ?? [], bahanMap)
+    return buildTrendLookup(trends)
+  }, [belanjaHistoryRes, bahanMap])
+
+  const rowPriceMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof compareDraftRowPrice>>()
+    for (const r of rows) {
+      map.set(r.rowKey, compareDraftRowPrice(r, priceTrendLookup))
+    }
+    return map
+  }, [rows, priceTrendLookup])
+
+  const priceAlertCounts = useMemo(() => {
+    let up = 0
+    let down = 0
+    for (const r of rows) {
+      if (!r.selected) continue
+      const cmp = rowPriceMap.get(r.rowKey)
+      if (!cmp) continue
+      if (cmp.direction === "up") up++
+      else if (cmp.direction === "down") down++
+    }
+    return { up, down }
+  }, [rows, rowPriceMap])
 
   const barBahanOptions = useMemo(
     () =>
@@ -511,6 +550,7 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
       queryClient.invalidateQueries({ queryKey: ["variance-details"] })
       queryClient.invalidateQueries({ queryKey: ["produksi-master"] })
       queryClient.invalidateQueries({ queryKey: ["belanja-harian"] })
+      queryClient.invalidateQueries({ queryKey: ["belanja-harian-all-history"] })
       setErrorMsg(null)
       setFallbackNotice(res.usedLocalFallback)
       const msg =
@@ -733,12 +773,24 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
               ))}
             </div>
 
-            {stats.reviewCount > 0 && (
-              <span className="text-xs text-amber-800 font-medium inline-flex items-center gap-1">
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
-                {stats.reviewCount} baris inventori perlu cek bahan/satuan
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {priceAlertCounts.up > 0 && (
+                <span className="text-xs text-rose-800 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full font-semibold">
+                  ▲ {priceAlertCounts.up} barang naik harga
+                </span>
+              )}
+              {priceAlertCounts.down > 0 && (
+                <span className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full font-semibold">
+                  ▼ {priceAlertCounts.down} turun harga
+                </span>
+              )}
+              {stats.reviewCount > 0 && (
+                <span className="text-xs text-amber-800 font-medium inline-flex items-center gap-1">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
+                  {stats.reviewCount} baris inventori perlu cek bahan/satuan
+                </span>
+              )}
+            </div>
           </div>
         </div>
 
@@ -850,6 +902,29 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
                       />
                     </div>
                   </div>
+                  {(() => {
+                    const cmp = rowPriceMap.get(row.rowKey)
+                    if (!cmp || cmp.direction === "stable") return null
+                    return (
+                      <div
+                        className={cn(
+                          "rounded px-2.5 py-1 text-[11px] font-semibold flex items-center justify-between gap-2",
+                          cmp.direction === "up"
+                            ? "bg-rose-50 text-rose-800 border border-rose-200"
+                            : "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                        )}
+                      >
+                        <span>
+                          {cmp.direction === "up" ? "▲ Harga naik" : "▼ Harga turun"}{" "}
+                          {formatPercentDelta(cmp.diffPercent)}
+                          {cmp.isExtreme ? " (Cek typo nol!)" : ""}
+                        </span>
+                        <span className="font-normal opacity-80">
+                          Sblm: {formatRupiah(cmp.prevOrderPrice)}/{cmp.prevOrderUnit}
+                        </span>
+                      </div>
+                    )
+                  })()}
 
                   <div className="grid grid-cols-2 gap-2">
                     <div className="space-y-1">
@@ -1066,6 +1141,27 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
                           value={row.hargaSatuan}
                           onChange={(e) => updateRow(row.rowKey, { hargaSatuan: e.target.value })}
                         />
+                        {(() => {
+                          const cmp = rowPriceMap.get(row.rowKey)
+                          if (!cmp || cmp.direction === "stable") return null
+                          const tip = `Sebelumnya ${formatRupiah(cmp.prevOrderPrice)}/${cmp.prevOrderUnit} (${formatDate(cmp.prevDate)} · ${cmp.prevVendor})`
+                          return (
+                            <div
+                              title={tip}
+                              className={cn(
+                                "mt-0.5 text-[10px] font-bold text-right px-1.5 py-0.5 rounded tabular-nums truncate",
+                                cmp.direction === "up"
+                                  ? cmp.isExtreme
+                                    ? "bg-rose-600 text-white"
+                                    : "bg-rose-100 text-rose-800"
+                                  : "bg-emerald-100 text-emerald-800"
+                              )}
+                            >
+                              {cmp.direction === "up" ? "▲" : "▼"} {formatPercentDelta(cmp.diffPercent)}
+                              {cmp.isExtreme ? " Cek!" : ""}
+                            </div>
+                          )
+                        })()}
                       </td>
 
                       {/* PO TO */}

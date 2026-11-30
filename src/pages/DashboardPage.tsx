@@ -9,6 +9,11 @@ import {
   getLocalLastBackupAt,
   daysSinceIso,
 } from "@/lib/databaseBackup"
+import {
+  fetchAllBelanjaHistory,
+  buildPriceTrends,
+  formatPercentDelta,
+} from "@/lib/priceTracker"
 import { formatDate, formatNumber, today, daysAgo, cn } from "@/lib/utils"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -28,6 +33,7 @@ import {
   ArrowRight,
   Database,
   X,
+  TrendingUp,
 } from "lucide-react"
 import { PageHeader } from "@/components/common/PageHeader"
 
@@ -123,6 +129,26 @@ export function DashboardPage() {
     staleTime: 1000 * 60 * 5,
     retry: false,
   })
+
+  const { data: belanjaHistoryRes } = useQuery({
+    queryKey: ["belanja-harian-all-history"],
+    queryFn: fetchAllBelanjaHistory,
+    enabled: isAdmin,
+    staleTime: 1000 * 60 * 5,
+    retry: false,
+  })
+
+  const recentPriceSpikes = useMemo(() => {
+    if (!isAdmin || !belanjaHistoryRes?.rows?.length) return []
+    const cutoff14d = daysAgo(14)
+    const trends = buildPriceTrends(belanjaHistoryRes.rows)
+    return trends.filter(
+      (t) =>
+        t.isSignificantRise &&
+        t.latestDate >= cutoff14d &&
+        (divisionFilter === "all" || t.division === divisionFilter)
+    )
+  }, [isAdmin, belanjaHistoryRes, divisionFilter])
 
   const dbHealth = dbHealthRes?.health ?? null
   const lastBackupIso = dbHealth?.last_backup_at ?? getLocalLastBackupAt()
@@ -366,6 +392,43 @@ export function DashboardPage() {
                 </Badge>
               </Link>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Alert Lonjakan Harga >= 10% dalam 14 hari terakhir (Admin) */}
+      {isAdmin && recentPriceSpikes.length > 0 && (
+        <div className="bg-rose-50 border border-rose-200 rounded-lg p-3.5 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2 text-rose-900 font-bold text-sm">
+              <TrendingUp className="h-4 w-4 text-rose-600 shrink-0" aria-hidden="true" />
+              KENAIKAN HARGA TAJAM ≥10% ({recentPriceSpikes.length} barang · 14 hari terakhir)
+            </div>
+            <Link
+              to="/barang-masuk?tab=harga"
+              className="text-xs font-semibold text-rose-900 hover:underline inline-flex items-center gap-1"
+            >
+              Lihat Pantau Harga <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {recentPriceSpikes.slice(0, 6).map((item) => (
+              <Link key={item.key} to="/barang-masuk?tab=harga">
+                <Badge
+                  variant="outline"
+                  className="px-2.5 py-1 text-xs bg-white text-rose-900 border-rose-300 hover:bg-rose-100 transition-colors cursor-pointer"
+                >
+                  {item.nama} <strong className="ml-1">▲ {formatPercentDelta(item.diffPercent)}</strong>
+                </Badge>
+              </Link>
+            ))}
+            {recentPriceSpikes.length > 6 && (
+              <Link to="/barang-masuk?tab=harga">
+                <Badge variant="outline" className="px-2.5 py-1 text-xs bg-white text-rose-800 border-rose-200">
+                  +{recentPriceSpikes.length - 6} lainnya
+                </Badge>
+              </Link>
+            )}
           </div>
         </div>
       )}
