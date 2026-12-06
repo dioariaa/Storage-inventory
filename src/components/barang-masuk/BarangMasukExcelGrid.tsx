@@ -537,21 +537,69 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
         }
       }
 
-      // 1. Jika ada item BAR / KITCHEN -> catat sebagai transaksi IN stok (atomik RPC 018 + fallback)
+      const trxCatatan = catatan || (fileName ? `Import PO (${fileName})` : `Belanja Harian (${tanggal})`)
+      const itemsStok = invRows.map((r) => ({
+        bahan_baku_id: r.bahanBakuId,
+        qty: Number(r.qtyMasuk),
+      }))
+      const buildBelanjaPayload = (trxId: string | null) =>
+        activeRows.map((r) => {
+          const isInv = isInventoryPoCategory(r.poTo)
+          const bahan = isInv && r.bahanBakuId ? bahanMap.get(r.bahanBakuId) : undefined
+          const harga = Number(r.hargaSatuan) || 0
+          const qtyOrd = Number(r.qtyOrder) || (isInv ? Number(r.qtyMasuk) || 0 : 0)
+          return {
+            tgl_belanja: tanggal,
+            nama_barang: r.namaBarang.trim() || bahan?.nama || "-",
+            vendor: r.vendor.trim() || null,
+            harga_satuan: harga,
+            po_to: r.poTo,
+            qty_order: qtyOrd,
+            satuan_order: r.satuanOrder.trim().toUpperCase() || bahan?.satuan || null,
+            total_harga: Number((harga * qtyOrd).toFixed(2)),
+            status_bayar: r.statusBayar,
+            tgl_payment: r.statusBayar === "OK" ? tanggal : null,
+            bahan_baku_id: isInv ? r.bahanBakuId : null,
+            qty_masuk_stok: isInv ? Number(r.qtyMasuk) : null,
+            satuan_stok: isInv ? bahan?.satuan ?? null : null,
+            transaksi_id: isInv ? trxId : null,
+            catatan: catatan || null,
+            created_by: profile?.id ?? null,
+          }
+        })
+
+      // 1. Coba RPC atomik 024 (transaksi stok + belanja_harian dalam 1 transaksi DB)
+      const atomicRes = await (supabase as any).rpc("catat_belanja_dan_stok", {
+        p_tanggal: tanggal,
+        p_catatan: trxCatatan,
+        p_items_stok: itemsStok,
+        p_belanja_rows: buildBelanjaPayload(null),
+      })
+
+      if (!atomicRes.error) {
+        return {
+          invCount: invRows.length,
+          reportOnlyCount: reportOnlyRows.length,
+          usedLocalFallback: false,
+        }
+      }
+
+      const atomicMsg = String(atomicRes.error.message ?? "")
+      const missingAtomicFn =
+        atomicRes.error.code === "PGRST202" ||
+        atomicRes.error.code === "42883" ||
+        atomicMsg.includes("catat_belanja_dan_stok")
+      if (!missingAtomicFn) throw atomicRes.error
+
+      // 2. Fallback: RPC 018 (catat_transaksi_manual) + insert belanja_harian
       let transaksiId: string | null = null
       if (invRows.length > 0) {
-        const items = invRows.map((r) => ({
-          bahan_baku_id: r.bahanBakuId,
-          qty: Number(r.qtyMasuk),
-        }))
-        const trxCatatan = catatan || (fileName ? `Import PO (${fileName})` : `Belanja Harian (${tanggal})`)
-
         const rpcRes = await (supabase as any).rpc("catat_transaksi_manual", {
           p_tanggal: tanggal,
           p_jenis: "IN",
           p_alasan_out: null,
           p_catatan: trxCatatan,
-          p_items: items,
+          p_items: itemsStok,
         })
 
         if (rpcRes.error) {
@@ -560,84 +608,17 @@ export function BarangMasukExcelGrid({ onSavedToRekap }: BarangMasukExcelGridPro
             rpcRes.error.code === "PGRST202" ||
             rpcRes.error.code === "42883" ||
             msg.includes("catat_transaksi_manual")
-          if (!missingFn) throw rpcRes.error
-
-          // Fallback insert transaksi standar
-          const qtyByBahan = new Map<string, number>()
-          for (const it of items) {
-            qtyByBahan.set(it.bahan_baku_id, (qtyByBahan.get(it.bahan_baku_id) ?? 0) + it.qty)
+          if (missingFn) {
+            throw new Error(
+              "Fungsi transaksi atomik (migrasi 018/024) belum aktif di database. Hubungi Admin untuk menjalankan migrasi SQL."
+            )
           }
-          const saldoMap: Record<string, number> = {}
-          for (const bahanId of qtyByBahan.keys()) {
-            const { data: sData, error: sErr } = await supabase.rpc("get_saldo_bahan", {
-              p_bahan_baku_id: bahanId,
-            } as any)
-            if (sErr) throw sErr
-            saldoMap[bahanId] = Number(sData ?? 0)
-          }
-
-          const { data: trx, error: trxErr } = await supabase
-            .from("transaksi")
-            .insert({
-              tgl_transaksi: tanggal,
-              jenis: "IN",
-              sumber: "MANUAL_IN",
-              catatan: trxCatatan,
-              is_posted: true,
-              posted_at: new Date().toISOString(),
-              created_by: profile?.id,
-            } as any)
-            .select("id")
-            .single()
-          if (trxErr) throw trxErr
-          transaksiId = (trx as any).id
-
-          const running = { ...saldoMap }
-          const details = items.map((it) => {
-            const before = running[it.bahan_baku_id]
-            const after = before + it.qty
-            running[it.bahan_baku_id] = after
-            return {
-              transaksi_id: transaksiId,
-              bahan_baku_id: it.bahan_baku_id,
-              qty: it.qty,
-              saldo_sebelum: before,
-              saldo_sesudah: after,
-            }
-          })
-          const { error: detErr } = await supabase.from("transaksi_detail").insert(details as any)
-          if (detErr) throw detErr
-        } else {
-          transaksiId = (rpcRes.data as string) ?? null
+          throw rpcRes.error
         }
+        transaksiId = (rpcRes.data as string) ?? null
       }
 
-      // 2. Simpan SEMUA baris (termasuk STAFF_MEAL & OPERASIONAL) ke belanja_harian untuk Rekap
-      const belanjaPayload = activeRows.map((r) => {
-        const isInv = isInventoryPoCategory(r.poTo)
-        const bahan = isInv && r.bahanBakuId ? bahanMap.get(r.bahanBakuId) : undefined
-        const harga = Number(r.hargaSatuan) || 0
-        const qtyOrd = Number(r.qtyOrder) || (isInv ? Number(r.qtyMasuk) || 0 : 0)
-        return {
-          tgl_belanja: tanggal,
-          nama_barang: r.namaBarang.trim() || bahan?.nama || "-",
-          vendor: r.vendor.trim() || null,
-          harga_satuan: harga,
-          po_to: r.poTo,
-          qty_order: qtyOrd,
-          satuan_order: r.satuanOrder.trim().toUpperCase() || bahan?.satuan || null,
-          total_harga: Number((harga * qtyOrd).toFixed(2)),
-          status_bayar: r.statusBayar,
-          tgl_payment: r.statusBayar === "OK" ? tanggal : null,
-          bahan_baku_id: isInv ? r.bahanBakuId : null,
-          qty_masuk_stok: isInv ? Number(r.qtyMasuk) : null,
-          satuan_stok: isInv ? bahan?.satuan ?? null : null,
-          transaksi_id: isInv ? transaksiId : null,
-          catatan: catatan || null,
-          created_by: profile?.id ?? null,
-        }
-      })
-
+      const belanjaPayload = buildBelanjaPayload(transaksiId)
       let usedLocalFallback = false
       const { error: bErr } = await (supabase as any).from("belanja_harian").insert(belanjaPayload)
       if (bErr) {

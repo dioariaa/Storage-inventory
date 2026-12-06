@@ -150,8 +150,37 @@ export function TambahMenuWizardModal({ open, onOpenChange }: TambahMenuWizardMo
       }
 
       const finalKategori = kategori === "Lainnya" ? customKategori.trim() : kategori
+      const parsedHarga = harga.trim() === "" ? null : Number(harga)
+      const validHarga = parsedHarga !== null && !Number.isNaN(parsedHarga) && parsedHarga >= 0 ? parsedHarga : null
 
-      // 2. Buat bahan baku baru jika ada
+      // Coba RPC atomik 024 terlebih dahulu (rollback otomatis bila ada error)
+      const rpcRes = await (supabase as any).rpc("buat_menu_dengan_resep", {
+        p_menu: {
+          nama: namaMenu.trim(),
+          kategori: finalKategori || null,
+          harga: validHarga,
+          division,
+        },
+        p_items: items.map((it) => ({
+          is_new: it.isNewBahan,
+          bahan_baku_id: it.isNewBahan ? null : it.bahanBakuId,
+          new_nama: it.isNewBahan ? it.newBahanNama.trim() : null,
+          new_satuan: it.isNewBahan ? it.newBahanSatuan.trim() : null,
+          new_stok_awal: it.isNewBahan ? Number(it.newBahanStokAwal) || 0 : 0,
+          new_min_stok: it.isNewBahan && it.newBahanMinStok !== "" ? Number(it.newBahanMinStok) : null,
+          qty: it.qty,
+        })),
+      })
+      if (!rpcRes.error) return
+
+      const rpcMsg = String(rpcRes.error.message ?? "")
+      const missingRpc =
+        rpcRes.error.code === "PGRST202" ||
+        rpcRes.error.code === "42883" ||
+        rpcMsg.includes("buat_menu_dengan_resep")
+      if (!missingRpc) throw rpcRes.error
+
+      // 2. Fallback: Buat bahan baku baru jika ada
       const resolvedBahanIds: { bahanBakuId: string; qty: number }[] = []
 
       for (const it of items) {
@@ -184,13 +213,12 @@ export function TambahMenuWizardModal({ open, onOpenChange }: TambahMenuWizardMo
       }
 
       // 3. Buat menu baru
-      const parsedHarga = harga.trim() === "" ? null : Number(harga)
       const { data: newMenu, error: menuErr } = await supabase
         .from("menu")
         .insert({
           nama: namaMenu.trim(),
           kategori: finalKategori || null,
-          harga: parsedHarga !== null && !Number.isNaN(parsedHarga) && parsedHarga >= 0 ? parsedHarga : null,
+          harga: validHarga,
           division,
           is_active: true,
           created_by: profile?.id,

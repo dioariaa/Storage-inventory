@@ -1,20 +1,18 @@
 import { useState } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { supabase } from "@/lib/supabase"
+import { supabase, fetchAllRows } from "@/lib/supabase"
 import { today, formatNumber, formatRupiah, getErrorMessage, cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Search, Plus, Minus, Eye, Trash2, Coffee, ChefHat, LayoutGrid, PackageOpen, ShoppingBag, CalendarDays, PackagePlus, AlertTriangle } from "lucide-react"
-import { useAuthStore } from "@/stores/authStore"
 import { QuickRestockModal, type ShortageItem } from "./QuickRestockModal"
 import { toast } from "@/stores/toastStore"
 import type { Menu, SaldoBahanBaku, Recipe, BahanBaku } from "@/types/database"
 
 export function BarangKeluarPosGrid() {
   const queryClient = useQueryClient()
-  const { profile } = useAuthStore()
   const [tglPenjualan, setTglPenjualan] = useState(today())
   const [selectedDivision, setSelectedDivision] = useState<"bar" | "kitchen" | "all">("all")
   const [selectedCategory, setSelectedCategory] = useState<string>("all")
@@ -27,33 +25,40 @@ export function BarangKeluarPosGrid() {
 
   const { data: menuList, isLoading: loadingMenu } = useQuery({
     queryKey: ["menu-list-aktif"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("menu")
-        .select("*")
-        .eq("is_active", true)
-        .order("nama")
-      if (error) throw error
-      return data as Menu[]
-    },
+    queryFn: () =>
+      fetchAllRows<Menu>((from, to) =>
+        supabase
+          .from("menu")
+          .select("*")
+          .eq("is_active", true)
+          .order("nama", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
   })
 
   const { data: allRecipes } = useQuery({
     queryKey: ["all-recipes"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("recipe").select("*, bahan_baku(*)")
-      if (error) throw error
-      return data as (Recipe & { bahan_baku: BahanBaku })[]
-    },
+    queryFn: () =>
+      fetchAllRows<Recipe & { bahan_baku: BahanBaku }>((from, to) =>
+        supabase
+          .from("recipe")
+          .select("*, bahan_baku(*)")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
   })
 
   const { data: saldoList } = useQuery({
     queryKey: ["saldo-bahan-baku"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("v_saldo_bahan_baku").select("*")
-      if (error) throw error
-      return data as SaldoBahanBaku[]
-    },
+    queryFn: () =>
+      fetchAllRows<SaldoBahanBaku>((from, to) =>
+        supabase
+          .from("v_saldo_bahan_baku")
+          .select("*")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
   })
 
   const menuByDivision = (menuList ?? []).filter(
@@ -161,7 +166,6 @@ export function BarangKeluarPosGrid() {
         .map(([menu_id, qty]) => ({ menu_id, qty }))
       const catatan = `Penjualan POS Grid Manual (${items.length} item)`
 
-      // Coba RPC atomik 018 dulu; fallback ke insert standar bila belum dijalankan
       const rpcRes = await (supabase as any).rpc("catat_penjualan", {
         p_tanggal: tglPenjualan,
         p_metode: "MANUAL",
@@ -177,63 +181,12 @@ export function BarangKeluarPosGrid() {
           rpcRes.error.code === "PGRST202" ||
           rpcRes.error.code === "42883" ||
           msg.includes("catat_penjualan")
-        if (!missingFn) throw rpcRes.error
-
-        const nowIso = new Date().toISOString()
-        const { data: penjualan, error: penError } = await supabase
-          .from("penjualan")
-          .insert({
-            tgl_penjualan: tglPenjualan,
-            metode: "MANUAL",
-            catatan,
-            is_posted: true,
-            posted_at: nowIso,
-            created_by: profile?.id,
-          })
-          .select()
-          .single()
-        if (penError) throw penError
-
-        const saleDetails = items.map((it) => ({
-          penjualan_id: penjualan.id,
-          menu_id: it.menu_id,
-          qty_terjual: it.qty,
-        }))
-        const { error: detError } = await supabase.from("penjualan_detail").insert(saleDetails)
-        if (detError) throw detError
-
-        const { data: trx, error: trxError } = await supabase
-          .from("transaksi")
-          .insert({
-            tgl_transaksi: tglPenjualan,
-            jenis: "OUT",
-            sumber: "MANUAL_SALE",
-            alasan_out: "OPERATIONAL",
-            catatan,
-            is_posted: true,
-            posted_at: nowIso,
-            penjualan_id: penjualan.id,
-            created_by: profile?.id,
-          })
-          .select()
-          .single()
-        if (trxError) throw trxError
-
-        const { error: tdError } = await supabase.from("transaksi_detail").insert(
-          rows.map((row) => ({
-            transaksi_id: trx.id,
-            bahan_baku_id: row.bahan_baku_id,
-            qty: row.total_qty,
-            saldo_sebelum: row.saldo_sebelum,
-            saldo_sesudah: row.saldo_sebelum - row.total_qty,
-          }))
-        )
-        if (tdError) throw tdError
-
-        await supabase
-          .from("penjualan")
-          .update({ transaksi_id: trx.id } as any)
-          .eq("id", penjualan.id)
+        if (missingFn) {
+          throw new Error(
+            "Fungsi penjualan atomik (migrasi 018/021) belum aktif di database. Hubungi Admin untuk menjalankan migrasi SQL."
+          )
+        }
+        throw rpcRes.error
       }
     },
     onSuccess: () => {

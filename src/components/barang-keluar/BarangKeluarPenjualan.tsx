@@ -1,9 +1,8 @@
 import { useState, useRef } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { read as xlsxRead, utils as xlsxUtils } from "xlsx-js-style"
-import { supabase } from "@/lib/supabase"
-import { today, formatNumber, getErrorMessage } from "@/lib/utils"
-import { useAuthStore } from "@/stores/authStore"
+import { supabase, fetchAllRows } from "@/lib/supabase"
+import { today, formatNumber, getErrorMessage, parseLocaleNumber } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -71,7 +70,6 @@ const KITCHEN_KEYWORDS = [
 ]
 
 export function BarangKeluarPenjualan() {
-  const { profile } = useAuthStore()
   const queryClient = useQueryClient()
   const fileRef = useRef<HTMLInputElement>(null)
   const [tglPenjualan, setTglPenjualan] = useState(today())
@@ -86,33 +84,40 @@ export function BarangKeluarPenjualan() {
 
   const { data: menuList } = useQuery({
     queryKey: ["menu-list-aktif"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("menu")
-        .select("*")
-        .eq("is_active", true)
-        .order("nama")
-      if (error) throw error
-      return data as Menu[]
-    },
+    queryFn: () =>
+      fetchAllRows<Menu>((from, to) =>
+        supabase
+          .from("menu")
+          .select("*")
+          .eq("is_active", true)
+          .order("nama", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
   })
 
   const { data: saldoList } = useQuery({
     queryKey: ["saldo-bahan-baku"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("v_saldo_bahan_baku").select("*")
-      if (error) throw error
-      return data as SaldoBahanBaku[]
-    },
+    queryFn: () =>
+      fetchAllRows<SaldoBahanBaku>((from, to) =>
+        supabase
+          .from("v_saldo_bahan_baku")
+          .select("*")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
   })
 
   const { data: allRecipes } = useQuery({
     queryKey: ["all-recipes"],
-    queryFn: async () => {
-      const { data, error } = await supabase.from("recipe").select("*, bahan_baku(*)")
-      if (error) throw error
-      return data as (Recipe & { bahan_baku: BahanBaku })[]
-    },
+    queryFn: () =>
+      fetchAllRows<Recipe & { bahan_baku: BahanBaku }>((from, to) =>
+        supabase
+          .from("recipe")
+          .select("*, bahan_baku(*)")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
   })
 
   const normalize = (s: string) =>
@@ -135,8 +140,10 @@ export function BarangKeluarPenjualan() {
   const tokenScore = (a: string, b: string) => {
     const ta = new Set(getTokens(a))
     const tb = new Set(getTokens(b))
+    const minSize = Math.min(ta.size, tb.size)
+    if (minSize === 0) return 0
     const inter = new Set([...ta].filter((x) => tb.has(x)))
-    return inter.size / Math.min(ta.size, tb.size)
+    return inter.size / minSize
   }
 
   const normalizeVariant = (v: string) => {
@@ -162,6 +169,7 @@ export function BarangKeluarPenjualan() {
     }
 
     const n = normalize(rawName)
+    if (!n) return undefined
     let m = menuList.find((x) => normalize(x.nama) === n)
     if (m) return m
 
@@ -171,8 +179,13 @@ export function BarangKeluarPenjualan() {
       if (m) return m
     }
 
-    m = menuList.find((x) => normalize(x.nama).includes(n) || n.includes(normalize(x.nama)))
-    if (m) return m
+    if (n.length >= 4) {
+      m = menuList.find((x) => {
+        const xn = normalize(x.nama)
+        return xn.length >= 4 && (xn.includes(n) || n.includes(xn))
+      })
+      if (m) return m
+    }
 
     let best: Menu | undefined
     let bestScore = 0
@@ -235,8 +248,8 @@ export function BarangKeluarPenjualan() {
     const reader = new FileReader()
     reader.onload = (evt) => {
       try {
-        const data = evt.target?.result
-        const workbook = xlsxRead(data, { type: "binary" })
+        const data = new Uint8Array(evt.target?.result as ArrayBuffer)
+        const workbook = xlsxRead(data, { type: "array" })
         const sheet = workbook.Sheets[workbook.SheetNames[0]]
         const rawRows: any[][] = xlsxUtils.sheet_to_json(sheet, { header: 1, defval: "" })
 
@@ -300,7 +313,7 @@ export function BarangKeluarPenjualan() {
 
           const rawMenuName = String(row[colMenuIdx] || "").trim()
           const rawVariant = colVariantIdx >= 0 ? String(row[colVariantIdx] || "").trim() : ""
-          const rawQty = parseFloat(String(row[colQtyIdx]).replace(",", ".")) || 0
+          const rawQty = parseLocaleNumber(row[colQtyIdx])
 
           if (!rawMenuName || rawQty <= 0) continue
 
@@ -340,7 +353,7 @@ export function BarangKeluarPenjualan() {
         setError(`Gagal membaca file: ${err.message}`)
       }
     }
-    reader.readAsBinaryString(file)
+    reader.readAsArrayBuffer(file)
   }
 
   const menusWithoutRecipe = allRecipes
@@ -432,81 +445,12 @@ export function BarangKeluarPenjualan() {
           rpcRes.error.code === "PGRST202" ||
           rpcRes.error.code === "42883" ||
           msg.includes("catat_penjualan")
-        if (!missingFn) throw rpcRes.error
-
-        if (posImportRef) {
-          const { data: dup } = await supabase
-            .from("transaksi")
-            .select("id")
-            .eq("pos_import_ref", posImportRef)
-            .limit(1)
-          if (dup && dup.length > 0) {
-            throw new Error(
-              `File POS ini sudah pernah di-import sebelumnya (${posImportRef}). Hapus transaksi lama di Riwayat jika ingin import ulang.`
-            )
-          }
+        if (missingFn) {
+          throw new Error(
+            "Fungsi closing POS atomik (migrasi 018/021) belum aktif di database. Hubungi Admin untuk menjalankan migrasi SQL."
+          )
         }
-
-        const nowIso = new Date().toISOString()
-        const { data: penj, error: penjErr } = await supabase
-          .from("penjualan")
-          .insert({
-            tgl_penjualan: tglPenjualan,
-            metode: "POS_IMPORT",
-            pos_filename: posFilename || null,
-            catatan,
-            is_posted: true,
-            posted_at: nowIso,
-            created_by: profile?.id,
-          } as any)
-          .select()
-          .single()
-        if (penjErr) throw penjErr
-
-        const penjId = (penj as any).id
-        const { error: pdErr } = await supabase.from("penjualan_detail").insert(
-          validSales.map((s) => ({
-            penjualan_id: penjId,
-            menu_id: s.menu_id,
-            qty_terjual: s.qty_terjual,
-          })) as any
-        )
-        if (pdErr) throw pdErr
-
-        const { data: trx, error: trxErr } = await supabase
-          .from("transaksi")
-          .insert({
-            tgl_transaksi: tglPenjualan,
-            jenis: "OUT",
-            sumber: "POS_IMPORT",
-            alasan_out: "OPERATIONAL",
-            catatan,
-            is_posted: true,
-            posted_at: nowIso,
-            pos_import_ref: posImportRef,
-            penjualan_id: penjId,
-            created_by: profile?.id,
-          } as any)
-          .select()
-          .single()
-        if (trxErr) throw trxErr
-
-        const trxId = (trx as any).id
-        const { error: tdErr } = await supabase.from("transaksi_detail").insert(
-          preview.map((row) => ({
-            transaksi_id: trxId,
-            bahan_baku_id: row.bahan_baku_id,
-            qty: row.total_qty,
-            saldo_sebelum: row.saldo_sebelum,
-            saldo_sesudah: row.saldo_sebelum - row.total_qty,
-          })) as any
-        )
-        if (tdErr) throw tdErr
-
-        await supabase
-          .from("penjualan")
-          .update({ transaksi_id: trxId } as any)
-          .eq("id", penjId)
+        throw rpcRes.error
       }
     },
     onSuccess: () => {

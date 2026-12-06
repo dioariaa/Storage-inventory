@@ -49,6 +49,8 @@ export function LoginPage() {
       const { error: signUpError } = await signUp(cleanEmail, password, fullName.trim(), "staff")
       if (signUpError) {
         setError(toFriendlyAuthError(signUpError))
+      } else if (useAuthStore.getState().session) {
+        navigate("/")
       } else {
         const { error: signInError } = await signIn(cleanEmail, password)
         if (signInError) {

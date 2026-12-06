@@ -32,7 +32,7 @@ import {
   type VarianceCalc,
 } from "@/lib/varianceCheck"
 import { TRANSACTION_SOURCE_LABEL, OUT_REASON_LABEL, type BahanBaku, type TransactionSource, type OutReason } from "@/types/database"
-import { cn } from "@/lib/utils"
+import { cn, sanitizeExcelCell } from "@/lib/utils"
 
 interface Ev {
   jenis: string
@@ -80,18 +80,58 @@ export function VariancePage() {
     },
   })
 
-  const { data: details, error: errDetails, refetch: refetchDetails } = useQuery({
-    queryKey: ["variance-details"],
-    queryFn: () =>
-      fetchAllRows<any>((from, to) =>
+  const minDate = dateGroups[0]?.date ?? ""
+  const maxDate = dateGroups[dateGroups.length - 1]?.date ?? ""
+
+  const { data: varianceSysData, error: errDetails, refetch: refetchDetails } = useQuery({
+    queryKey: ["variance-details", minDate, maxDate],
+    enabled: Boolean(minDate && maxDate),
+    queryFn: async () => {
+      // Coba RPC 024 get_saldo_bahan_before_date agar hanya menarik transaksi dalam rentang [minDate, maxDate]
+      const openRes = await (supabase as any).rpc("get_saldo_bahan_before_date", { p_date: minDate })
+      if (!openRes.error) {
+        const openingMap = new Map<string, number>(
+          ((openRes.data ?? []) as { bahan_baku_id: string; saldo_sebelum: number }[]).map((x) => [
+            x.bahan_baku_id,
+            Number(x.saldo_sebelum ?? 0),
+          ])
+        )
+        const rangeDetails = await fetchAllRows<any>((from, to) =>
+          supabase
+            .from("transaksi_detail")
+            .select("id, bahan_baku_id, qty, transaksi!inner(tgl_transaksi, jenis, sumber, alasan_out, is_posted)")
+            .eq("transaksi.is_posted", true)
+            .gte("transaksi.tgl_transaksi", minDate)
+            .lte("transaksi.tgl_transaksi", maxDate)
+            .order("id", { ascending: true })
+            .range(from, to)
+        )
+        return { openingMap, details: rangeDetails }
+      }
+
+      const msg = String(openRes.error.message ?? "")
+      const missingFn =
+        openRes.error.code === "PGRST202" ||
+        openRes.error.code === "42883" ||
+        msg.includes("get_saldo_bahan_before_date")
+      if (!missingFn) throw openRes.error
+
+      // Fallback kompatibel bila migrasi 024 belum dijalankan: batasi sampai maxDate saja
+      const legacyDetails = await fetchAllRows<any>((from, to) =>
         supabase
           .from("transaksi_detail")
           .select("id, bahan_baku_id, qty, transaksi!inner(tgl_transaksi, jenis, sumber, alasan_out, is_posted)")
           .eq("transaksi.is_posted", true)
+          .lte("transaksi.tgl_transaksi", maxDate)
           .order("id", { ascending: true })
           .range(from, to)
-      ),
+      )
+      return { openingMap: null as Map<string, number> | null, details: legacyDetails }
+    },
   })
+
+  const details = varianceSysData?.details
+  const openingMap = varianceSysData?.openingMap ?? null
 
   const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -116,7 +156,12 @@ export function VariancePage() {
 
   const sysItems = useMemo(() => {
     const m = new Map<string, SysItem>()
-    bahanList?.forEach((b) => m.set(b.id, { stokAwal: b.stok_awal ?? 0, flows: new Map() }))
+    bahanList?.forEach((b) =>
+      m.set(b.id, {
+        stokAwal: openingMap ? (openingMap.get(b.id) ?? b.stok_awal ?? 0) : (b.stok_awal ?? 0),
+        flows: new Map(),
+      })
+    )
     details?.forEach((d) => {
       const it = m.get(d.bahan_baku_id)
       if (!it) return
@@ -127,7 +172,7 @@ export function VariancePage() {
       it.flows.set(t.tgl_transaksi, f)
     })
     return m
-  }, [bahanList, details])
+  }, [bahanList, details, openingMap])
 
   const dates = useMemo(() => dateGroups.map((g) => g.date), [dateGroups])
 
@@ -258,7 +303,7 @@ export function VariancePage() {
     const aoa1: (string | number)[][] = [h1, h2]
     const s1vals: { r: number; c: number; v: number }[][] = []
     rows.forEach((r, i) => {
-      const row: (string | number)[] = [i + 1, r.bahan?.nama ?? r.fileRow.nama, r.fileRow.stoc]
+      const row: (string | number)[] = [i + 1, sanitizeExcelCell(r.bahan?.nama ?? r.fileRow.nama), r.fileRow.stoc]
       const perDate: { r: number; c: number; v: number }[] = []
       const rowIdx = i + 2
       r.calc.tl.forEach((t, di) => {
@@ -321,8 +366,8 @@ export function VariancePage() {
         const rowIdx = no
         aoa2.push([
           no,
-          r.bahan!.nama,
-          r.bahan!.satuan,
+          sanitizeExcelCell(r.bahan!.nama),
+          sanitizeExcelCell(r.bahan!.satuan),
           fmtDate(t.date),
           t.mIn,
           t.mOut,
@@ -358,8 +403,8 @@ export function VariancePage() {
     rows.forEach((r, i) => {
       aoa3.push([
         i + 1,
-        r.bahan?.nama ?? r.fileRow.nama,
-        r.bahan?.satuan ?? "",
+        sanitizeExcelCell(r.bahan?.nama ?? r.fileRow.nama),
+        sanitizeExcelCell(r.bahan?.satuan ?? ""),
         checkDate ? fmtDate(checkDate) : "",
         r.hasMovement ? "ADA IN/OUT" : "TANPA IN/OUT",
         r.calc.manualBal,

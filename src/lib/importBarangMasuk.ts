@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx-js-style"
 import { toISO, findBahanMatch } from "@/lib/varianceCheck"
+import { parseLocaleNumber } from "@/lib/utils"
 import type { BahanBaku } from "@/types/database"
 
 export type PoDivision = "bar" | "kitchen" | "staff_meal" | "operasional"
@@ -44,24 +45,7 @@ export interface PoParseResult {
   error: string | null
 }
 
-function parseNumber(v: unknown): number {
-  if (v === undefined || v === null || v === "") return 0
-  if (typeof v === "number") return Number.isNaN(v) ? 0 : v
-  const raw = String(v).trim().replace(/^rp\.?\s*/i, "")
-  if (!raw) return 0
-  let normalized = raw
-  if (raw.includes(",") && raw.includes(".")) {
-    normalized =
-      raw.lastIndexOf(",") > raw.lastIndexOf(".")
-        ? raw.replace(/\./g, "").replace(",", ".")
-        : raw.replace(/,/g, "")
-  } else if (raw.includes(",")) {
-    const parts = raw.split(",")
-    normalized = parts.length === 2 && parts[1].length !== 3 ? raw.replace(",", ".") : raw.replace(/,/g, "")
-  }
-  const n = Number(normalized)
-  return Number.isNaN(n) ? 0 : n
-}
+const parseNumber = parseLocaleNumber
 
 function classifyPoTo(raw: string): PoDivision {
   const up = raw.trim().toUpperCase()

@@ -100,13 +100,12 @@ export function MenuPage() {
         harga: data.harga ? Number(data.harga) : null,
         is_active: data.is_active,
         division: data.division,
-        created_by: profile?.id,
       }
       if (editItem) {
         const { error } = await supabase.from("menu").update(payload as any).eq("id", editItem.id)
         if (error) throw error
       } else {
-        const { error } = await supabase.from("menu").insert(payload as any)
+        const { error } = await supabase.from("menu").insert({ ...payload, created_by: profile?.id } as any)
         if (error) throw error
       }
     },

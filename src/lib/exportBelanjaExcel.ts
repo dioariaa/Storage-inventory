@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx-js-style"
 import type { PoCategoryCode } from "@/lib/importBarangMasuk"
 import { PO_CATEGORY_LABEL, isInventoryPoCategory } from "@/lib/importBarangMasuk"
+import { sanitizeExcelCell } from "@/lib/utils"
 
 export interface BelanjaHarianRow {
   id: string
@@ -102,14 +103,14 @@ export function exportBelanjaToExcel(rows: BelanjaHarianRow[], dateLabel: string
 
     aoa.push([
       r ? r.tgl_belanja : "",
-      r ? r.nama_barang : "",
-      r ? r.vendor ?? "" : "",
+      r ? sanitizeExcelCell(r.nama_barang) : "",
+      r ? sanitizeExcelCell(r.vendor ?? "") : "",
       r ? Number(r.harga_satuan || 0) : "",
       r ? PO_CATEGORY_LABEL[r.po_to] ?? r.po_to : "",
       r ? Number(r.qty_order || 0) : "",
-      r ? r.satuan_order ?? "" : "",
+      r ? sanitizeExcelCell(r.satuan_order ?? "") : "",
       r ? Number(r.total_harga || 0) : "",
-      r ? r.status_bayar || "BELUM BAYAR" : "",
+      r ? sanitizeExcelCell(r.status_bayar || "BELUM BAYAR") : "",
       r ? r.tgl_payment ?? "" : "",
       stokText,
       "",

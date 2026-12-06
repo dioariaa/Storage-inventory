@@ -334,6 +334,20 @@ export function RecipePage() {
         cleaned.push({ bahan_baku_id: row.bahan_baku_id, qty: qtyNum })
       }
 
+      // Coba RPC atomik 024 dulu agar delete + insert resep dalam 1 transaksi DB
+      const rpcRes = await (supabase as any).rpc("simpan_recipe_menu", {
+        p_menu_id: selectedMenu.id,
+        p_items: cleaned,
+      })
+      if (!rpcRes.error) return
+
+      const rpcMsg = String(rpcRes.error.message ?? "")
+      const missingRpc =
+        rpcRes.error.code === "PGRST202" ||
+        rpcRes.error.code === "42883" ||
+        rpcMsg.includes("simpan_recipe_menu")
+      if (!missingRpc) throw rpcRes.error
+
       const { error: delErr } = await supabase.from("recipe").delete().eq("menu_id", selectedMenu.id)
       if (delErr) throw delErr
 

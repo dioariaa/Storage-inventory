@@ -1,4 +1,5 @@
 import XLSX from "xlsx-js-style"
+import { sanitizeExcelCell } from "@/lib/utils"
 
 export interface KitchenMutasiRowData {
   id: string
@@ -307,7 +308,7 @@ export function exportKitchenPrintableExcel(
     for (const slot of slots) {
       const rIdx = aoa.length
       const balCols: { c: number; val: number }[] = []
-      const rowData: (string | number)[] = [slot.no, slot.row?.nama ?? slot.templateName]
+      const rowData: (string | number)[] = [slot.no, sanitizeExcelCell(slot.row?.nama ?? slot.templateName)]
 
       if (!slot.row) {
         for (let c = 2; c < totalCols; c++) rowData.push("")
@@ -426,7 +427,7 @@ export function exportKitchenPrintableExcel(
     extraAoa.push(top, sub)
     list.forEach((r, idx) => {
       let running = r.saldoAwal
-      const dr: (string | number)[] = [idx + 1, `${r.nama} (${r.satuan})`]
+      const dr: (string | number)[] = [idx + 1, sanitizeExcelCell(`${r.nama} (${r.satuan})`)]
       dates.forEach((d, di) => {
         const c = r.cells[d]
         const inn = c?.in ?? 0

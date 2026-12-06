@@ -1,7 +1,6 @@
 import { useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { supabase } from "@/lib/supabase"
-import { useAuthStore } from "@/stores/authStore"
 import { formatNumber, getErrorMessage } from "@/lib/utils"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
@@ -34,7 +33,6 @@ export function QuickRestockModal({
   defaultCatatan: customDefaultCatatan,
   onSuccess,
 }: QuickRestockModalProps) {
-  const { profile } = useAuthStore()
   const queryClient = useQueryClient()
   const [qtys, setQtys] = useState<Record<string, string>>({})
   const [catatan, setCatatan] = useState<string | null>(null)
@@ -79,43 +77,12 @@ export function QuickRestockModal({
       if (rpcRes.error) {
         const msg = String(rpcRes.error.message ?? "")
         const missingFn = rpcRes.error.code === "PGRST202" || rpcRes.error.code === "42883" || msg.includes("catat_transaksi_manual")
-        if (!missingFn) throw rpcRes.error
-
-        // Fallback standar
-        const saldoMap: Record<string, number> = {}
-        for (const it of items) {
-          const { data: sData, error: sErr } = await supabase.rpc("get_saldo_bahan", {
-            p_bahan_baku_id: it.bahan_baku_id,
-          } as any)
-          if (sErr) throw sErr
-          saldoMap[it.bahan_baku_id] = Number(sData ?? 0)
+        if (missingFn) {
+          throw new Error(
+            "Fungsi transaksi atomik (migrasi 018_operasional_harian_bar.sql) belum aktif di database. Hubungi Admin untuk menjalankan migrasi SQL."
+          )
         }
-
-        const { data: trx, error: trxErr } = await supabase
-          .from("transaksi")
-          .insert({
-            tgl_transaksi: tanggal,
-            jenis: "IN",
-            sumber: "MANUAL_IN",
-            catatan: effectiveCatatan || null,
-            is_posted: true,
-            posted_at: new Date().toISOString(),
-            created_by: profile?.id,
-          } as any)
-          .select("id")
-          .single()
-        if (trxErr) throw trxErr
-
-        const { error: detErr } = await supabase.from("transaksi_detail").insert(
-          items.map((it) => ({
-            transaksi_id: (trx as any).id,
-            bahan_baku_id: it.bahan_baku_id,
-            qty: it.qty,
-            saldo_sebelum: saldoMap[it.bahan_baku_id],
-            saldo_sesudah: saldoMap[it.bahan_baku_id] + it.qty,
-          })) as any
-        )
-        if (detErr) throw detErr
+        throw rpcRes.error
       }
     },
     onSuccess: async () => {

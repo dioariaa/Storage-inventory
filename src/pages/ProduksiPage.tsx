@@ -56,6 +56,7 @@ interface Row {
   key: string
   bahan_id: string
   qty: number
+  qtyStr?: string
   satuan?: string
   isUtama: boolean
   bomQty?: number
@@ -66,6 +67,7 @@ interface OutRow {
   key: string
   bahan_id: string
   qty: number
+  qtyStr?: string
   bomQty?: number
   manualOverride?: boolean
 }
@@ -224,43 +226,54 @@ export function ProduksiPage() {
     setPreview(null)
     setBatchMultiplier(safeMult)
     setInRows((prev) =>
-      prev.map((r) =>
-        !r.isUtama && !r.manualOverride && (r.bomQty ?? 0) > 0
-          ? { ...r, qty: roundQty((r.bomQty as number) * safeMult) }
-          : r
-      )
+      prev.map((r) => {
+        if (!r.isUtama && !r.manualOverride && (r.bomQty ?? 0) > 0) {
+          const nextQ = roundQty((r.bomQty as number) * safeMult)
+          return { ...r, qty: nextQ, qtyStr: String(nextQ) }
+        }
+        return r
+      })
     )
     setOutRows((prevOut) =>
-      prevOut.map((o) =>
-        !o.manualOverride && (o.bomQty ?? 0) > 0
-          ? { ...o, qty: roundQty((o.bomQty as number) * safeMult) }
-          : o
-      )
+      prevOut.map((o) => {
+        if (!o.manualOverride && (o.bomQty ?? 0) > 0) {
+          const nextQ = roundQty((o.bomQty as number) * safeMult)
+          return { ...o, qty: nextQ, qtyStr: String(nextQ) }
+        }
+        return o
+      })
     )
   }
 
   // Ubah qty bahan utama -> otomatis menskalakan bumbu & pendukung (dan estimasi yield bila belum diubah manual)
-  const handleUtamaQtyChange = (key: string, nextQty: number) => {
+  const handleUtamaQtyChange = (key: string, rawValue: string) => {
     setPreview(null)
-    const updatedUtama = inRows.map((r) => (r.key === key ? { ...r, qty: nextQty } : r))
+    const nextQty = Number(rawValue) || 0
+    const updatedUtama = inRows.map((r) =>
+      r.key === key ? { ...r, qty: nextQty, qtyStr: rawValue } : r
+    )
     if (!selectedBatch) {
       setInRows(updatedUtama)
       return
     }
     const nextScale = computeScaleFactor(updatedUtama.filter((r) => r.isUtama))
     setInRows(
-      updatedUtama.map((r) =>
-        !r.isUtama && !r.manualOverride && (r.bomQty ?? 0) > 0
-          ? { ...r, qty: roundQty((r.bomQty as number) * nextScale) }
-          : r
-      )
+      updatedUtama.map((r) => {
+        if (!r.isUtama && !r.manualOverride && (r.bomQty ?? 0) > 0) {
+          const nextQ = roundQty((r.bomQty as number) * nextScale)
+          return { ...r, qty: nextQ, qtyStr: String(nextQ) }
+        }
+        return r
+      })
     )
     setOutRows((prevOut) =>
-      prevOut.map((o) =>
-        !o.manualOverride && (o.bomQty ?? 0) > 0
-          ? { ...o, qty: roundQty((o.bomQty as number) * nextScale) }
-          : o
-      )
+      prevOut.map((o) => {
+        if (!o.manualOverride && (o.bomQty ?? 0) > 0) {
+          const nextQ = roundQty((o.bomQty as number) * nextScale)
+          return { ...o, qty: nextQ, qtyStr: String(nextQ) }
+        }
+        return o
+      })
     )
   }
 
@@ -274,7 +287,8 @@ export function ProduksiPage() {
     setInRows((s) =>
       s.map((r) => {
         if (r.key !== key || !(r.bomQty && r.bomQty > 0)) return r
-        return { ...r, manualOverride: false, qty: roundQty(r.bomQty * scaleFactor) }
+        const nextQ = roundQty(r.bomQty * scaleFactor)
+        return { ...r, manualOverride: false, qty: nextQ, qtyStr: String(nextQ) }
       })
     )
   }
@@ -554,8 +568,8 @@ export function ProduksiPage() {
                           min="0"
                           step="any"
                           className="h-11 font-semibold"
-                          value={r.qty || ""}
-                          onChange={(e) => handleUtamaQtyChange(r.key, Number(e.target.value) || 0)}
+                          value={r.qtyStr ?? (r.qty ? String(r.qty) : "")}
+                          onChange={(e) => handleUtamaQtyChange(r.key, e.target.value)}
                         />
                         {sat && <span className="text-xs text-muted-foreground shrink-0 w-10">{sat}</span>}
                       </div>
@@ -651,9 +665,13 @@ export function ProduksiPage() {
                             min="0"
                             step="any"
                             className="h-9 w-24 bg-white text-right tabular-nums"
-                            value={r.qty || ""}
+                            value={r.qtyStr ?? (r.qty ? String(r.qty) : "")}
                             onChange={(e) =>
-                              updateIn(r.key, { qty: Number(e.target.value) || 0, manualOverride: true })
+                              updateIn(r.key, {
+                                qtyStr: e.target.value,
+                                qty: Number(e.target.value) || 0,
+                                manualOverride: true,
+                              })
                             }
                           />
                           <span className="text-xs text-muted-foreground w-10 shrink-0">{sat}</span>
@@ -736,9 +754,13 @@ export function ProduksiPage() {
                       min="0"
                       step="any"
                       className="h-11 font-semibold"
-                      value={r.qty || ""}
+                      value={r.qtyStr ?? (r.qty ? String(r.qty) : "")}
                       onChange={(e) =>
-                        updateOut(r.key, { qty: Number(e.target.value) || 0, manualOverride: true })
+                        updateOut(r.key, {
+                          qtyStr: e.target.value,
+                          qty: Number(e.target.value) || 0,
+                          manualOverride: true,
+                        })
                       }
                     />
                     {sat && <span className="text-xs text-muted-foreground shrink-0 w-10">{sat}</span>}

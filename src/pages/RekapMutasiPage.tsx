@@ -11,7 +11,7 @@ import { PageHeader } from "@/components/common/PageHeader"
 import { QueryErrorState } from "@/components/common/QueryErrorState"
 import * as XLSX from "xlsx-js-style"
 import { FileDown, Calendar, Search, Printer } from "lucide-react"
-import { today, daysAgo, cn } from "@/lib/utils"
+import { today, daysAgo, cn, sanitizeExcelCell } from "@/lib/utils"
 import {
   buildKitchenTemplateSections,
   exportKitchenPrintableExcel,
@@ -39,9 +39,41 @@ export function RekapMutasiPage() {
         .order("nama")
       if (division !== "all") bq = bq.eq("division", division)
 
-      const [bahanRes, allDetails] = await Promise.all([
+      const [bahanRes, openRes] = await Promise.all([
         bq,
-        fetchAllRows<any>((from, to) =>
+        (supabase as any).rpc("get_saldo_bahan_before_date", { p_date: dateFrom }),
+      ])
+      if (bahanRes.error) throw bahanRes.error
+
+      let openingMap: Map<string, number> | null = null
+      let allDetails: any[] = []
+
+      if (!openRes.error) {
+        openingMap = new Map<string, number>(
+          ((openRes.data ?? []) as { bahan_baku_id: string; saldo_sebelum: number }[]).map((x) => [
+            x.bahan_baku_id,
+            Number(x.saldo_sebelum ?? 0),
+          ])
+        )
+        allDetails = await fetchAllRows<any>((from, to) =>
+          supabase
+            .from("transaksi_detail")
+            .select("id, bahan_baku_id, qty, transaksi!inner(tgl_transaksi, jenis, is_posted)")
+            .eq("transaksi.is_posted", true)
+            .gte("transaksi.tgl_transaksi", dateFrom)
+            .lte("transaksi.tgl_transaksi", dateTo)
+            .order("id", { ascending: true })
+            .range(from, to)
+        )
+      } else {
+        const msg = String(openRes.error.message ?? "")
+        const missingFn =
+          openRes.error.code === "PGRST202" ||
+          openRes.error.code === "42883" ||
+          msg.includes("get_saldo_bahan_before_date")
+        if (!missingFn) throw openRes.error
+
+        allDetails = await fetchAllRows<any>((from, to) =>
           supabase
             .from("transaksi_detail")
             .select("id, bahan_baku_id, qty, transaksi!inner(tgl_transaksi, jenis, is_posted)")
@@ -49,9 +81,8 @@ export function RekapMutasiPage() {
             .lte("transaksi.tgl_transaksi", dateTo)
             .order("id", { ascending: true })
             .range(from, to)
-        ),
-      ])
-      if (bahanRes.error) throw bahanRes.error
+        )
+      }
 
       const result: RowMutasi[] = (bahanRes.data ?? []).map((b: any) => ({
         id: b.id,
@@ -59,7 +90,7 @@ export function RekapMutasiPage() {
         satuan: b.satuan ?? "",
         division: b.division ?? "bar",
         jenis: (b.jenis === "BAHAN_PRODUKSI" ? "BAHAN_PRODUKSI" : "BAHAN_BAKU") as "BAHAN_BAKU" | "BAHAN_PRODUKSI",
-        saldoAwal: Number(b.stok_awal ?? 0),
+        saldoAwal: openingMap ? (openingMap.get(b.id) ?? Number(b.stok_awal ?? 0)) : Number(b.stok_awal ?? 0),
         saldoAkhir: 0,
         cells: {},
       }))
@@ -155,7 +186,7 @@ export function RekapMutasiPage() {
 
     filteredRows.forEach((r, idx) => {
       let running = r.saldoAwal
-      const dataRow: (string | number)[] = [idx + 1, r.nama, r.saldoAwal]
+      const dataRow: (string | number)[] = [idx + 1, sanitizeExcelCell(r.nama), r.saldoAwal]
       dates.forEach((d) => {
         const c = r.cells[d]
         const inn = c?.in ?? 0

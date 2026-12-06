@@ -1,5 +1,6 @@
 import XLSX from "xlsx-js-style"
 import { supabase, fetchAllRows } from "@/lib/supabase"
+import { sanitizeExcelCell } from "@/lib/utils"
 import type { BelanjaHarianRow } from "@/lib/exportBelanjaExcel"
 import type { PoCategoryCode } from "@/lib/importBarangMasuk"
 import type { BahanBaku } from "@/types/database"
@@ -503,17 +504,17 @@ export function exportPriceTrackerExcel(trends: PriceTrendItem[], label = "semua
 
     rows.push([
       idx + 1,
-      t.nama,
+      sanitizeExcelCell(t.nama),
       t.poTo,
       statusLabel,
       t.diffPercent !== null ? Number(t.diffPercent.toFixed(1)) : "-",
       Math.round(t.latestOrderPrice),
-      t.latestOrderUnit,
+      sanitizeExcelCell(t.latestOrderUnit),
       t.latestDate,
-      t.latestVendor,
+      sanitizeExcelCell(t.latestVendor),
       t.prevOrderPrice !== null ? Math.round(t.prevOrderPrice) : "-",
       formatEffectivePrice(t.latestEffectivePrice, t.effectiveUnitLabel),
-      t.cheapestVendor,
+      sanitizeExcelCell(t.cheapestVendor),
       Math.round(t.cheapestOrderPrice),
       t.purchaseCount,
     ])

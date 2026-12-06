@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx-js-style";
+import { parseLocaleNumber } from "@/lib/utils";
 
 const DATE_RE = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})$/;
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -273,27 +274,7 @@ export function parseOpnameRows(rows: unknown[][]): ParseResult {
 
   const hasValue = (v: unknown): boolean => v !== undefined && v !== null && String(v).trim() !== "";
 
-  const num = (v: unknown): number => {
-    if (v === undefined || v === null || v === "") return 0;
-    if (typeof v === "number") return isNaN(v) ? 0 : v;
-    const raw = String(v).trim();
-    if (!raw) return 0;
-    let normalized = raw;
-    if (raw.includes(",") && raw.includes(".")) {
-      normalized =
-        raw.lastIndexOf(",") > raw.lastIndexOf(".")
-          ? raw.replace(/\./g, "").replace(",", ".")
-          : raw.replace(/,/g, "");
-    } else if (raw.includes(",")) {
-      const parts = raw.split(",");
-      normalized =
-        parts.length === 2 && parts[1].length !== 3
-          ? raw.replace(",", ".")
-          : raw.replace(/,/g, "");
-    }
-    const n = Number(normalized);
-    return isNaN(n) ? 0 : n;
-  };
+  const num = parseLocaleNumber;
 
   const firstGroup = validGroups[0];
   const isRepeatedSubHeader = (row: unknown[]): boolean => {
@@ -509,6 +490,7 @@ export function canonicalizeBahanName(raw: string): string {
     .replace(/\bvan\s+houten\b/g, "vanhouten")
     .replace(/\bfresh\s+milk\b/g, "freshmilk")
     .replace(/\banis\s+star\b/g, "anistar")
+    .replace(/\bair\s+mineral\b/g, "mineral water")
     .replace(/\basem\s+jawa\b/g, "tamarind")
     .replace(/\basam\s+jawa\b/g, "tamarind")
     .replace(/\btamaribd\b/g, "tamarind")
@@ -578,8 +560,9 @@ export function findBahanMatch<T extends { nama: string }>(rawName: string, list
     const containment = minLen > 0 ? sigInter / minLen : 0;
 
     // Bonus bila seluruh token signifikan dari yang lebih pendek ada di lawannya (mis. "CHAMOMILE TEA" -> "LIPTON CHAMOMILE TEA")
+    // Jangan beri bonus containment untuk kata tunggal (sigInter === 1) bila panjang token berbeda (mencegah "AIR" cocok ke "AIR MINERAL")
     let score = Math.max(f1All, f1Sig);
-    if (containment === 1 && (sigInter >= 2 || (sigInter === 1 && Math.abs((aSig.size || 1) - (bSig.size || 1)) <= 1))) {
+    if (containment === 1 && (sigInter >= 2 || (sigInter === 1 && aSig.size === 1 && bSig.size === 1))) {
       score = Math.max(score, 0.75 + 0.2 * f1Sig);
     }
 

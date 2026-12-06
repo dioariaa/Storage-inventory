@@ -233,6 +233,25 @@ export function BomPage() {
         satuan_asal: d.satuan_asal || "GR",
         is_utama: d.is_utama,
       }))
+      // Coba RPC atomik 024 terlebih dahulu agar update header + delete/insert detail dalam 1 transaksi DB
+      const rpcRes = await (supabase as any).rpc("simpan_bom_batch", {
+        p_batch_id: editingId ?? null,
+        p_bahan_hasil_id: header.bahan_hasil_id,
+        p_qty_hasil: header.qty_hasil,
+        p_satuan_hasil: header.satuan_hasil,
+        p_catatan: header.catatan,
+        p_details: payload,
+      })
+      if (!rpcRes.error) {
+        return createdNewBahan
+      }
+      const rpcMsg = String(rpcRes.error.message ?? "")
+      const missingRpc =
+        rpcRes.error.code === "PGRST202" ||
+        rpcRes.error.code === "42883" ||
+        rpcMsg.includes("simpan_bom_batch")
+      if (!missingRpc) throw rpcRes.error
+
       let batchId = editingId
       if (editingId) {
         const { error: hErr } = await supabase.from("bom_batch").update(header).eq("id", editingId)

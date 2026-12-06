@@ -1,6 +1,6 @@
 import { useState, useMemo } from "react"
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query"
-import { supabase } from "@/lib/supabase"
+import { supabase, fetchAllRows } from "@/lib/supabase"
 import { useAuthStore } from "@/stores/authStore"
 import { today, daysAgo, formatDate, formatNumber, formatRupiah, cn } from "@/lib/utils"
 import { QueryErrorState } from "@/components/common/QueryErrorState"
@@ -52,22 +52,26 @@ export function BarangMasukRekap() {
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["belanja-harian", dateFrom, dateTo],
     queryFn: async () => {
-      let q = (supabase as any)
-        .from("belanja_harian")
-        .select("*")
-        .order("tgl_belanja", { ascending: false })
-        .order("created_at", { ascending: false })
-      if (dateFrom) q = q.gte("tgl_belanja", dateFrom)
-      if (dateTo) q = q.lte("tgl_belanja", dateTo)
-
-      const res = await q
-      if (res.error) {
-        const msg = String(res.error.message ?? "")
+      try {
+        const rows = await fetchAllRows<BelanjaHarianRow>((from, to) => {
+          let q = (supabase as any)
+            .from("belanja_harian")
+            .select("*")
+            .order("tgl_belanja", { ascending: false })
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+          if (dateFrom) q = q.gte("tgl_belanja", dateFrom)
+          if (dateTo) q = q.lte("tgl_belanja", dateTo)
+          return q.range(from, to)
+        })
+        return { rows, usingLocalFallback: false }
+      } catch (err: any) {
+        const msg = String(err?.message ?? "")
         const missingTable =
-          res.error.code === "42P01" ||
-          res.error.code === "PGRST205" ||
+          err?.code === "42P01" ||
+          err?.code === "PGRST205" ||
           msg.includes("belanja_harian")
-        if (!missingTable) throw res.error
+        if (!missingTable) throw err
 
         const local = readLocalFallback().filter((r) => {
           if (dateFrom && r.tgl_belanja < dateFrom) return false
@@ -76,7 +80,6 @@ export function BarangMasukRekap() {
         })
         return { rows: local, usingLocalFallback: true }
       }
-      return { rows: (res.data ?? []) as BelanjaHarianRow[], usingLocalFallback: false }
     },
   })
 
@@ -90,18 +93,32 @@ export function BarangMasukRekap() {
         localStorage.setItem(LOCAL_BELANJA_FALLBACK_KEY, JSON.stringify(local))
         return
       }
-      const { error: uErr } = await (supabase as any)
-        .from("belanja_harian")
-        .update({
-          status_bayar: status,
-          tgl_payment: nextPayDate,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", id)
-      if (uErr) throw uErr
+      const rpcRes = await (supabase as any).rpc("update_status_bayar_belanja", {
+        p_id: id,
+        p_status: status,
+        p_tgl_payment: nextPayDate,
+      })
+      if (rpcRes.error) {
+        const msg = String(rpcRes.error.message ?? "")
+        const missingFn =
+          rpcRes.error.code === "PGRST202" ||
+          rpcRes.error.code === "42883" ||
+          msg.includes("update_status_bayar_belanja")
+        if (!missingFn) throw rpcRes.error
+        const { error: uErr } = await (supabase as any)
+          .from("belanja_harian")
+          .update({
+            status_bayar: status,
+            tgl_payment: nextPayDate,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", id)
+        if (uErr) throw uErr
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["belanja-harian"] })
+      queryClient.invalidateQueries({ queryKey: ["belanja-harian-all-history"] })
       toast.success("Status pembayaran diperbarui.")
     },
   })
@@ -121,6 +138,7 @@ export function BarangMasukRekap() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["belanja-harian"] })
+      queryClient.invalidateQueries({ queryKey: ["belanja-harian-all-history"] })
       setDeleteTarget(null)
       toast.success("Baris laporan belanja dihapus.")
     },

@@ -5,7 +5,6 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import { supabase } from "@/lib/supabase"
 import { today, formatNumber, getErrorMessage } from "@/lib/utils"
-import { useAuthStore } from "@/stores/authStore"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -42,7 +41,6 @@ type FormData = z.infer<typeof schema>
 export function BarangKeluarPage() {
   const [tab, setTab] = useState<TabMode>("import")
   const [divFilter, setDivFilter] = useState<"all" | "bar" | "kitchen">("all")
-  const { profile } = useAuthStore()
   const queryClient = useQueryClient()
   const [success, setSuccess] = useState(false)
 
@@ -98,7 +96,6 @@ export function BarangKeluarPage() {
 
   const mutation = useMutation({
     mutationFn: async (data: FormData) => {
-      // Coba RPC atomik 018 dulu; fallback ke insert standar bila belum dijalankan
       const rpcRes = await (supabase as any).rpc("catat_transaksi_manual", {
         p_tanggal: data.tgl_transaksi,
         p_jenis: "OUT",
@@ -113,62 +110,12 @@ export function BarangKeluarPage() {
           rpcRes.error.code === "PGRST202" ||
           rpcRes.error.code === "42883" ||
           msg.includes("catat_transaksi_manual")
-        if (!missingFn) throw rpcRes.error
-
-        // Agregasi total OUT per bahan dan validasi terhadap saldo fresh di DB
-        const totalByBahan = new Map<string, number>()
-        for (const item of data.items) {
-          totalByBahan.set(item.bahan_baku_id, (totalByBahan.get(item.bahan_baku_id) ?? 0) + item.qty)
+        if (missingFn) {
+          throw new Error(
+            "Fungsi transaksi atomik (migrasi 018_operasional_harian_bar.sql) belum aktif di database. Hubungi Admin untuk menjalankan migrasi SQL."
+          )
         }
-
-        const freshSaldoMap: Record<string, number> = {}
-        for (const [bahanId, totalQty] of totalByBahan.entries()) {
-          const { data: freshSaldo, error: saldoErr } = await supabase.rpc("get_saldo_bahan", {
-            p_bahan_baku_id: bahanId,
-          } as any)
-          if (saldoErr) throw saldoErr
-          const saldo = Number(freshSaldo ?? 0)
-          freshSaldoMap[bahanId] = saldo
-          if (totalQty > saldo) {
-            throw new Error(
-              `OUT melebihi saldo. Total keluar "${bahanList?.find((b) => b.id === bahanId)?.nama}": ${formatNumber(totalQty)}, saldo tersedia: ${formatNumber(saldo)}`
-            )
-          }
-        }
-
-        const { data: trx, error: trxErr } = await supabase
-          .from("transaksi")
-          .insert({
-            tgl_transaksi: data.tgl_transaksi,
-            jenis: "OUT",
-            sumber: "MANUAL_OUT",
-            alasan_out: data.alasan_out,
-            catatan: data.catatan || null,
-            is_posted: true,
-            posted_at: new Date().toISOString(),
-            created_by: profile?.id,
-          } as any)
-          .select()
-          .single()
-
-        if (trxErr) throw trxErr
-
-        const runningSaldo = { ...freshSaldoMap }
-        const details = data.items.map((item) => {
-          const before = runningSaldo[item.bahan_baku_id]
-          const after = before - item.qty
-          runningSaldo[item.bahan_baku_id] = after
-          return {
-            transaksi_id: (trx as any).id,
-            bahan_baku_id: item.bahan_baku_id,
-            qty: item.qty,
-            saldo_sebelum: before,
-            saldo_sesudah: after,
-          }
-        })
-
-        const { error: detErr } = await supabase.from("transaksi_detail").insert(details as any)
-        if (detErr) throw detErr
+        throw rpcRes.error
       }
     },
     onSuccess: () => {
