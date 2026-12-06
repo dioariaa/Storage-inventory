@@ -1554,16 +1554,19 @@ begin
   return query
   select
     b.id as bahan_baku_id,
-    b.stok_awal
-      + coalesce(sum(case when t.jenis = 'IN' then td.qty else -td.qty end), 0) as saldo_sebelum
+    b.stok_awal + coalesce(agg.delta, 0) as saldo_sebelum
   from public.bahan_baku b
-  left join public.transaksi_detail td on td.bahan_baku_id = b.id
-  left join public.transaksi t
-    on t.id = td.transaksi_id
-   and t.is_posted = true
-   and t.tgl_transaksi < p_date
-  where b.is_active = true
-  group by b.id, b.stok_awal;
+  left join (
+    select
+      td.bahan_baku_id,
+      sum(case when t.jenis = 'IN' then td.qty else -td.qty end) as delta
+    from public.transaksi_detail td
+    inner join public.transaksi t on t.id = td.transaksi_id
+    where t.is_posted = true
+      and t.tgl_transaksi < p_date
+    group by td.bahan_baku_id
+  ) agg on agg.bahan_baku_id = b.id
+  where b.is_active = true;
 end;
 $$;
 
