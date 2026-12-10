@@ -231,7 +231,7 @@ export function BarangKeluarPenjualan() {
           satuan: bahan?.satuan || "GR",
           total_qty: qty,
           saldo_sebelum: saldo,
-          cukup: saldo >= qty,
+          cukup: saldo >= qty || Boolean(bahan?.allow_negative_sales),
         }
       })
       .sort((a, b) => a.bahan_baku_nama.localeCompare(b.bahan_baku_nama))

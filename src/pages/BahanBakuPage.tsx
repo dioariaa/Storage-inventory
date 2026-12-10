@@ -31,6 +31,7 @@ const schema = z.object({
   stok_awal: z.coerce.number().min(0),
   minimum_stok: optionalNonNegNumber,
   is_active: z.boolean(),
+  allow_negative_sales: z.boolean(),
   division: z.enum(["bar", "kitchen"]),
   jenis: z.enum(["BAHAN_BAKU", "BAHAN_PRODUKSI"]),
 })
@@ -133,13 +134,13 @@ export function BahanBakuPage() {
     formState: { errors },
   } = useForm<FormData>({
     resolver: zodResolver(schema) as any,
-    defaultValues: { is_active: true, stok_awal: 0 },
+    defaultValues: { is_active: true, allow_negative_sales: false, stok_awal: 0 },
   })
   const watchedIsActive = watch("is_active")
 
   const openCreate = () => {
     setEditItem(null)
-    reset({ nama: "", satuan: "", stok_awal: 0, minimum_stok: undefined, is_active: true, division: "bar", jenis: "BAHAN_BAKU" })
+    reset({ nama: "", satuan: "", stok_awal: 0, minimum_stok: undefined, is_active: true, allow_negative_sales: false, division: "bar", jenis: "BAHAN_BAKU" })
     setOpen(true)
   }
 
@@ -151,6 +152,7 @@ export function BahanBakuPage() {
       stok_awal: item.stok_awal,
       minimum_stok: item.minimum_stok ?? undefined,
       is_active: item.is_active,
+      allow_negative_sales: Boolean(item.allow_negative_sales),
       division: item.division ?? "bar",
       jenis: item.jenis ?? "BAHAN_BAKU",
     })
@@ -159,7 +161,7 @@ export function BahanBakuPage() {
 
   const mutation = useMutation({
     mutationFn: async (data: FormData) => {
-      const payload = {
+      const basePayload = {
         nama: data.nama,
         satuan: data.satuan,
         stok_awal: data.stok_awal,
@@ -168,14 +170,36 @@ export function BahanBakuPage() {
         division: data.division,
         jenis: data.jenis,
       }
+      const payload = {
+        ...basePayload,
+        allow_negative_sales: data.allow_negative_sales,
+      }
       if (editItem) {
         const { error } = await supabase.from("bahan_baku").update(payload as any).eq("id", editItem.id)
-        if (error) throw error
+        if (error) {
+          const msg = `${error.code ?? ""} ${error.message ?? ""}`
+          if (msg.includes("allow_negative_sales")) {
+            const { error: retryErr } = await supabase.from("bahan_baku").update(basePayload as any).eq("id", editItem.id)
+            if (retryErr) throw retryErr
+          } else {
+            throw error
+          }
+        }
       } else {
         const { error } = await supabase
           .from("bahan_baku")
           .insert({ ...payload, created_by: profile?.id } as any)
-        if (error) throw error
+        if (error) {
+          const msg = `${error.code ?? ""} ${error.message ?? ""}`
+          if (msg.includes("allow_negative_sales")) {
+            const { error: retryErr } = await supabase
+              .from("bahan_baku")
+              .insert({ ...basePayload, created_by: profile?.id } as any)
+            if (retryErr) throw retryErr
+          } else {
+            throw error
+          }
+        }
       }
     },
     onSuccess: () => {
@@ -205,12 +229,30 @@ export function BahanBakuPage() {
     {}
   )
 
+  // Peta pemakaian BOM: bahan_asal_id -> list nama BOM hasil yang memakainya
+  const bahanNameById = new Map((saldoList ?? []).map((s) => [s.id, s.nama]))
+  const bomUsageMap = (bomUsage ?? []).reduce<Record<string, string[]>>((acc, u) => {
+    const hasilNama = bahanNameById.get(u.hasil_id)
+    if (!hasilNama) return acc
+    acc[u.bahan_asal_id] = acc[u.bahan_asal_id] ?? []
+    if (!acc[u.bahan_asal_id].includes(hasilNama)) {
+      acc[u.bahan_asal_id].push(hasilNama)
+    }
+    return acc
+  }, {})
+  for (const list of Object.values(bomUsageMap)) {
+    list.sort((a, b) => a.localeCompare(b))
+  }
+
+  const getTotalUsage = (id: string) =>
+    (usageMap[id]?.length ?? 0) + (bomUsageMap[id]?.length ?? 0)
+
   const filtered = saldoList?.filter((b) => {
     const q = search.toLowerCase()
     const matchSearch = b.nama.toLowerCase().includes(q) || b.satuan.toLowerCase().includes(q)
     const matchDiv = divisionFilter === "all" || b.division === divisionFilter
     const matchJenis = jenisFilter === "all" || b.jenis === jenisFilter
-    const usage = usageMap[b.id]?.length ?? 0
+    const usage = getTotalUsage(b.id)
     const matchUsage =
       usageFilter === "all" ||
       (usageFilter === "used" && usage > 0) ||
@@ -220,10 +262,10 @@ export function BahanBakuPage() {
 
   const sorted = [...(filtered ?? [])].sort((a, b) => {
     if (sortBy === "usage_desc") {
-      return (usageMap[b.id]?.length ?? 0) - (usageMap[a.id]?.length ?? 0)
+      return getTotalUsage(b.id) - getTotalUsage(a.id)
     }
     if (sortBy === "usage_asc") {
-      return (usageMap[a.id]?.length ?? 0) - (usageMap[b.id]?.length ?? 0)
+      return getTotalUsage(a.id) - getTotalUsage(b.id)
     }
     return a.nama.localeCompare(b.nama)
   })
@@ -268,7 +310,7 @@ export function BahanBakuPage() {
               aria-label="Filter pemakaian"
             >
               <option value="all">Semua Pemakaian</option>
-              <option value="used">Dipakai di menu</option>
+              <option value="used">Dipakai di menu / BOM</option>
               <option value="unused">Belum dipakai</option>
             </select>
             <select
@@ -326,7 +368,7 @@ export function BahanBakuPage() {
               <thead className="sticky top-0 bg-muted/95 backdrop-blur-sm z-10 border-b">
                 <tr>
                   <th className="text-left px-4 py-3 font-medium text-muted-foreground">Nama Bahan</th>
-                  <th className="text-center px-4 py-3 font-medium text-muted-foreground">Dipakai di Menu</th>
+                  <th className="text-center px-4 py-3 font-medium text-muted-foreground">Dipakai di Menu / BOM</th>
                   <th className="text-center px-4 py-3 font-medium text-muted-foreground">Jenis</th>
                   <th className="text-left px-4 py-3 font-medium text-muted-foreground">Satuan</th>
                   <th className="text-right px-4 py-3 font-medium text-muted-foreground">Stok Awal</th>
@@ -357,11 +399,12 @@ export function BahanBakuPage() {
                       </tr>
                     ) : sorted.map((b) => {
                         const menus = usageMap[b.id] ?? []
+                        const boms = bomUsageMap[b.id] ?? []
                         return (
                       <tr key={b.id} className="hover:bg-muted/30 transition-colors">
                         <td className="px-4 py-3 font-medium">{b.nama}</td>
                         <td className="px-4 py-3 text-center">
-                          {menus.length === 0 ? (
+                          {menus.length === 0 && boms.length === 0 ? (
                             <span className="text-xs text-muted-foreground">-</span>
                           ) : (
                             <Popover
@@ -369,27 +412,60 @@ export function BahanBakuPage() {
                               onOpenChange={(v) => setOpenUsage(v ? b.id : null)}
                             >
                               <PopoverTrigger asChild>
-                                <button className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary hover:bg-primary/20">
-                                  {menus.length} menu
+                                <button className="inline-flex flex-wrap items-center justify-center gap-1 cursor-pointer">
+                                  {menus.length > 0 && (
+                                    <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary hover:bg-primary/20">
+                                      {menus.length} menu
+                                    </span>
+                                  )}
+                                  {boms.length > 0 && (
+                                    <span className="inline-flex items-center rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800 hover:bg-amber-200/80">
+                                      {boms.length} BOM
+                                    </span>
+                                  )}
                                 </button>
                               </PopoverTrigger>
-                              <PopoverContent className="w-64 p-3 space-y-2">
-                                <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                                  Menu yang memakai {b.nama}
-                                </p>
-                                <div className="max-h-48 overflow-y-auto space-y-1">
-                                  {menus.map((m, i) => (
-                                    <div
-                                      key={i}
-                                      className="flex items-center justify-between text-xs rounded px-2 py-1 bg-muted/40"
-                                    >
-                                      <span className="truncate">{m.nama}</span>
-                                      <Badge variant="outline" className="text-[10px] h-4 px-1">
-                                        {m.division === "bar" ? "Bar" : "Kitchen"}
-                                      </Badge>
+                              <PopoverContent className="w-72 p-3 space-y-3">
+                                {menus.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                                      Menu yang memakai {b.nama} ({menus.length})
+                                    </p>
+                                    <div className="max-h-40 overflow-y-auto space-y-1">
+                                      {menus.map((m, i) => (
+                                        <div
+                                          key={i}
+                                          className="flex items-center justify-between text-xs rounded px-2 py-1 bg-muted/40"
+                                        >
+                                          <span className="truncate">{m.nama}</span>
+                                          <Badge variant="outline" className="text-[10px] h-4 px-1">
+                                            {m.division === "bar" ? "Bar" : "Kitchen"}
+                                          </Badge>
+                                        </div>
+                                      ))}
                                     </div>
-                                  ))}
-                                </div>
+                                  </div>
+                                )}
+                                {boms.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <p className="text-xs font-bold uppercase tracking-wide text-amber-800">
+                                      BOM yang memakai {b.nama} ({boms.length})
+                                    </p>
+                                    <div className="max-h-40 overflow-y-auto space-y-1">
+                                      {boms.map((bomName, i) => (
+                                        <div
+                                          key={i}
+                                          className="flex items-center justify-between text-xs rounded px-2 py-1 bg-amber-50 text-amber-950"
+                                        >
+                                          <span className="truncate">{bomName}</span>
+                                          <Badge variant="outline" className="text-[10px] h-4 px-1 border-amber-300 text-amber-800">
+                                            BOM
+                                          </Badge>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
                               </PopoverContent>
                             </Popover>
                           )}
@@ -479,6 +555,7 @@ export function BahanBakuPage() {
             )
             : sorted.map((b) => {
                 const menus = usageMap[b.id] ?? []
+                const boms = bomUsageMap[b.id] ?? []
                 const lowStock =
                   b.minimum_stok !== null && b.saldo_akhir <= (b.minimum_stok ?? 0)
                 return (
@@ -503,35 +580,68 @@ export function BahanBakuPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        {menus.length === 0 ? (
-                          <span className="text-xs text-muted-foreground">Belum dipakai di menu</span>
+                        {menus.length === 0 && boms.length === 0 ? (
+                          <span className="text-xs text-muted-foreground">Belum dipakai di menu / BOM</span>
                         ) : (
                           <Popover
                             open={openUsageMobile === b.id}
                             onOpenChange={(v) => setOpenUsageMobile(v ? b.id : null)}
                           >
                             <PopoverTrigger asChild>
-                              <button className="inline-flex h-11 items-center gap-1 rounded-full bg-primary/10 px-4 text-xs font-semibold text-primary hover:bg-primary/20">
-                                {menus.length} menu
+                              <button className="inline-flex flex-wrap items-center gap-1.5 cursor-pointer">
+                                {menus.length > 0 && (
+                                  <span className="inline-flex h-9 items-center rounded-full bg-primary/10 px-3.5 text-xs font-semibold text-primary hover:bg-primary/20">
+                                    {menus.length} menu
+                                  </span>
+                                )}
+                                {boms.length > 0 && (
+                                  <span className="inline-flex h-9 items-center rounded-full bg-amber-100 px-3.5 text-xs font-semibold text-amber-800 hover:bg-amber-200/80">
+                                    {boms.length} BOM
+                                  </span>
+                                )}
                               </button>
                             </PopoverTrigger>
-                            <PopoverContent className="w-64 p-3 space-y-2">
-                              <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
-                                Menu yang memakai {b.nama}
-                              </p>
-                              <div className="max-h-48 overflow-y-auto space-y-1">
-                                {menus.map((m, i) => (
-                                  <div
-                                    key={i}
-                                    className="flex items-center justify-between rounded bg-muted/40 px-2 py-1 text-xs"
-                                  >
-                                    <span className="truncate">{m.nama}</span>
-                                    <Badge variant="outline" className="h-4 px-1 text-[10px]">
-                                      {m.division === "bar" ? "Bar" : "Kitchen"}
-                                    </Badge>
+                            <PopoverContent className="w-72 p-3 space-y-3">
+                              {menus.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <p className="text-xs font-bold uppercase tracking-wide text-muted-foreground">
+                                    Menu yang memakai {b.nama} ({menus.length})
+                                  </p>
+                                  <div className="max-h-40 overflow-y-auto space-y-1">
+                                    {menus.map((m, i) => (
+                                      <div
+                                        key={i}
+                                        className="flex items-center justify-between rounded bg-muted/40 px-2 py-1 text-xs"
+                                      >
+                                        <span className="truncate">{m.nama}</span>
+                                        <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                                          {m.division === "bar" ? "Bar" : "Kitchen"}
+                                        </Badge>
+                                      </div>
+                                    ))}
                                   </div>
-                                ))}
-                              </div>
+                                </div>
+                              )}
+                              {boms.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <p className="text-xs font-bold uppercase tracking-wide text-amber-800">
+                                    BOM yang memakai {b.nama} ({boms.length})
+                                  </p>
+                                  <div className="max-h-40 overflow-y-auto space-y-1">
+                                    {boms.map((bomName, i) => (
+                                      <div
+                                        key={i}
+                                        className="flex items-center justify-between rounded bg-amber-50 px-2 py-1 text-xs text-amber-950"
+                                      >
+                                        <span className="truncate">{bomName}</span>
+                                        <Badge variant="outline" className="h-4 px-1 text-[10px] border-amber-300 text-amber-800">
+                                          BOM
+                                        </Badge>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                             </PopoverContent>
                           </Popover>
                         )}
@@ -631,6 +741,20 @@ export function BahanBakuPage() {
                 {...register("is_active")}
               />
               <Label htmlFor="is_active">Bahan aktif</Label>
+            </div>
+            <div className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                id="allow_negative_sales"
+                className="mt-0.5 rounded"
+                {...register("allow_negative_sales")}
+              />
+              <div className="space-y-0.5">
+                <Label htmlFor="allow_negative_sales">Boleh minus saat Closing POS (Mode Pantau)</Label>
+                <p className="text-[11px] text-muted-foreground">
+                  Untuk bumbu/sayur agar tidak memblokir Closing POS, tetapi pemakaian IN/OUT tetap tercatat.
+                </p>
+              </div>
             </div>
             {editItem && !watchedIsActive && (() => {
               const usedMenus = usageMap[editItem.id] ?? []

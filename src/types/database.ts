@@ -89,6 +89,7 @@ export interface BahanBaku {
   stok_awal: number
   minimum_stok: number | null
   is_active: boolean
+  allow_negative_sales?: boolean
   division: 'bar' | 'kitchen'
   created_at: string
   updated_at: string
@@ -182,6 +183,7 @@ export interface SaldoBahanBaku {
   stok_awal: number
   minimum_stok: number | null
   is_active: boolean
+  allow_negative_sales?: boolean
   division: 'bar' | 'kitchen'
   total_in: number
   total_out: number

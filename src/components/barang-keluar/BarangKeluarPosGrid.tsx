@@ -118,7 +118,7 @@ export function BarangKeluarPosGrid() {
         satuan: val.bahan.satuan,
         total_qty: val.qty,
         saldo_sebelum: saldo,
-        cukup: saldo >= val.qty,
+        cukup: saldo >= val.qty || Boolean(val.bahan.allow_negative_sales),
       })
     }
     return rows

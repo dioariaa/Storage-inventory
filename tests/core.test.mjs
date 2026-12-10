@@ -28,6 +28,7 @@ const importPo = jiti("./src/lib/importBarangMasuk.ts")
 const bomScaling = jiti("./src/lib/bomScaling.ts")
 const priceTracker = jiti("./src/lib/priceTracker.ts")
 const kitchenTpl = jiti("./src/lib/kitchenMutasiTemplate.ts")
+const belanjaChart = jiti("./src/lib/belanjaChart.ts")
 const utils = jiti("./src/lib/utils.ts")
 const backup = jiti("./src/lib/databaseBackup.ts")
 
@@ -267,4 +268,31 @@ test("TC-RPT-02: bounded range + precomputed opening saldo equals full-history c
   assert.equal(boundedCalc.sistemBal, fullCalc.sistemBal)
   assert.equal(boundedCalc.variance, fullCalc.variance)
   assert.equal(boundedCalc.firstDiv, fullCalc.firstDiv)
+})
+
+test("belanjaChart.buildBelanjaChartSeries groups daily and weekly buckets accurately", () => {
+  const sample = [
+    { tgl_belanja: "2026-12-07", po_to: "KITCHEN", qty_order: 5, total_harga: 100000 },
+    { tgl_belanja: "2026-12-07", po_to: "BAR", qty_order: 2, total_harga: 50000 },
+    { tgl_belanja: "2026-12-09", po_to: "KITCHEN", qty_order: 3, total_harga: 90000 },
+    { tgl_belanja: "2026-12-14", po_to: "OPERASIONAL", qty_order: 1, total_harga: 60000 },
+  ]
+  const daily = belanjaChart.buildBelanjaChartSeries(sample, "daily")
+  assert.equal(daily.buckets.length, 3)
+  assert.equal(daily.buckets[0].total, 150000)
+  assert.equal(daily.buckets[0].byCatTotal.KITCHEN, 100000)
+  assert.equal(daily.buckets[0].byCatTotal.BAR, 50000)
+  assert.equal(daily.avgTotal, 100000)
+  assert.equal(daily.maxTotal, 150000)
+
+  const weekly = belanjaChart.buildBelanjaChartSeries(sample, "weekly")
+  assert.equal(weekly.buckets.length, 2)
+  assert.equal(weekly.buckets[0].key, "2026-12-07")
+  assert.equal(weekly.buckets[0].total, 240000)
+  assert.equal(weekly.buckets[0].totalQty, 10)
+  assert.equal(weekly.buckets[1].key, "2026-12-14")
+  assert.equal(weekly.buckets[1].total, 60000)
+
+  assert.equal(belanjaChart.formatCompactAxis(1500000, "total"), "Rp1.5jt")
+  assert.equal(belanjaChart.formatCompactAxis(250000, "total"), "Rp250rb")
 })

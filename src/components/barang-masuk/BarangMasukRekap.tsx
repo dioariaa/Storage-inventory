@@ -13,6 +13,7 @@ import {
 } from "@/lib/importBarangMasuk"
 import { exportBelanjaToExcel, type BelanjaHarianRow } from "@/lib/exportBelanjaExcel"
 import { LOCAL_BELANJA_FALLBACK_KEY } from "./BarangMasukExcelGrid"
+import { BelanjaTrendChart } from "./BelanjaTrendChart"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -317,6 +318,9 @@ export function BarangMasukRekap() {
           </p>
         </div>
       </div>
+
+      {/* Grafik Tren Belanja & Kewajaran */}
+      <BelanjaTrendChart rows={filteredRows} />
 
       {/* Rekap per Vendor */}
       {summary.vendorList.length > 0 && (
